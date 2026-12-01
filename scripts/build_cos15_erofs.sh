@@ -528,11 +528,128 @@ patch_prop_file(
         "ro.vendor.oplus.market.name": "OPPO A11x",
         "ro.product.model": "PCHM30",
         "ro.product.device": "PCHM30",
+        "ro.build.display.id.show": "PCHM30_15.0.0.600(CN01)",
     },
     strip_list=(),
 )
 
+# Because /my_* live inside the single SAR root (not separate mountpoints), init does not
+# auto-load /my_*/build.prop. Merge all safe ColorOS 15 properties into /product/build.prop!
+prod_prop = root / "system/product/build.prop"
+if not prod_prop.exists():
+    prod_prop = root / "product/build.prop"
+
+skip_merge_prefixes = (
+    "ro.product.vendor.",
+    "ro.vendor.build.",
+    "ro.odm.",
+    "ro.bootimage.",
+    "ro.build.fingerprint",
+    "ro.build.product",
+    "ro.build.display.id=",
+    "ro.product.model",
+    "ro.product.device",
+    "ro.product.name",
+    "ro.product.board",
+    "ro.oplus.display.screenhole",
+    "ro.display.underscreen.lightsensor",
+    "ro.oplus.lcd.display.screen.underlightsensor",
+    "persist.oplus.display.vrr",
+    "vendor.display.svi",
+    "ro.vendor.display.svi",
+    "ro.oplus.radio.dual_nr",
+    "ro.oplus.radio.auto_nr",
+    "ro.oplus.radio.sub_slot_support_sa",
+    "persist.sys.oplus.radio.default_sa",
+)
+
+if prod_prop.exists():
+    existing_keys = set()
+    prod_lines = prod_prop.read_text(encoding="utf-8", errors="replace").splitlines()
+    for l in prod_lines:
+        s = l.strip()
+        if s and not s.startswith("#") and "=" in s:
+            existing_keys.add(s.split("=", 1)[0].strip())
+
+    merged_kv = {}
+    for my_name in ("my_product", "my_stock", "my_heytap", "my_region", "my_carrier", "my_bigball", "my_engineering", "my_manifest"):
+        mp = root / my_name / "build.prop"
+        if not mp.is_file():
+            continue
+        for l in mp.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = l.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if not k or k in existing_keys:
+                continue
+            if any(k == p or k.startswith(p) for p in skip_merge_prefixes):
+                continue
+            if k == "ro.build.display.id":
+                continue
+            merged_kv[k] = v
+
+    # Ensure critical ColorOS 15 + PCHM30 properties are always present
+    merged_kv["ro.build.version.oplusrom"] = "V15.0.0"
+    merged_kv["ro.build.version.oplusrom.display"] = "15.0"
+    merged_kv["ro.build.version.oplusrom.confidential"] = "V15.0.0"
+    merged_kv["ro.build.display.id.show"] = "PCHM30_15.0.0.600(CN01)"
+    merged_kv["ro.oppo.market.name"] = "OPPO A11x"
+    merged_kv["ro.vendor.oplus.market.name"] = "OPPO A11x"
+    merged_kv["ro.oplus.radio.lte_rsrp_thresholds"] = "-126,-121,-114,-105,-44"
+    merged_kv["ro.display.brightness.brightness.mode"] = "1"
+
+    prod_lines.append("")
+    prod_lines.append("# === [PCHM30-COS15] Merged /my_*/build.prop properties ===")
+    for k, v in merged_kv.items():
+        prod_lines.append(f"{k}={v}")
+    prod_prop.write_text("\n".join(prod_lines) + "\n", encoding="utf-8")
+    print(f"  [PASS] Merged {len(merged_kv)} /my_* properties into {prod_prop.relative_to(root)}")
+
 print("  [PASS] build.prop patching complete")
+PY
+
+# Symlink /system/etc/firmware/tp (and /lib/firmware/tp safely) -> /odm/firmware/tp for instant NT36525B touch FW load
+mkdir -p "$SYS_DIR/etc/firmware"
+ln -sfn /odm/firmware/tp "$SYS_DIR/etc/firmware/tp"
+if [ -L "$WORK/merged/lib" ]; then
+  mkdir -p "$SYS_DIR/lib/firmware"
+  ln -sfn /odm/firmware/tp "$SYS_DIR/lib/firmware/tp"
+else
+  mkdir -p "$WORK/merged/lib/firmware"
+  ln -sfn /odm/firmware/tp "$WORK/merged/lib/firmware/tp"
+fi
+echo "  [PASS] Linked firmware/tp -> /odm/firmware/tp"
+
+# Calibrate ColorOS 15 LCD brightness table for PCHM30 panel0-backlight (max_brightness=2047)
+# Verified on hardware: panel0-backlight = round(col2 / 4095 * 2047).
+echo "=== Calibrating ColorOS 15 brightness tables for PCHM30 LCD (max=2047) ==="
+python3 - "$SYSEXT_DIR/etc/display_brightness_config_default.xml" "$WORK/merged/my_product/vendor/etc/display_brightness_config_P_7.xml" <<'PY'
+import sys, re
+from pathlib import Path
+
+rows = []
+for i in range(2048):
+    if i == 0:
+        hw, nits = 0, 0.0
+    else:
+        frac = i / 2047.0
+        hw = max(1, min(4095, round((frac ** 1.35) * 4095)))
+        nits = 2.0 + 498.0 * (hw / 4095.0)
+    rows.append(f"        <level>{i},{hw},{nits:.3f},1.00000</level>")
+
+new_table = '    <brightness_table max="2047" min="16">\n' + "\n".join(rows) + "\n    </brightness_table>"
+
+for arg in sys.argv[1:]:
+    p = Path(arg)
+    if not p.is_file():
+        continue
+    s = p.read_text(encoding="utf-8", errors="replace")
+    updated, cnt = re.subn(r"\s*<brightness_table\b[^>]*>.*?</brightness_table>", "\n" + new_table, s, flags=re.S)
+    assert cnt >= 1, f"Failed to locate <brightness_table> in {p}"
+    p.write_text(updated, encoding="utf-8")
+    print(f"  [PASS] Calibrated {p.name}: max=2047, min=16, 2048 steps (hw 0..4095 -> backlight 0..2047)")
 PY
 
 # Remove donor-specific display/device/optical-FOD overlay APKs that hardcode 1240x2772/punch-hole
