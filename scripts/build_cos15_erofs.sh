@@ -494,13 +494,13 @@ patch_prop_file(
         "ro.bpf.kver_override": "5.10.239",
         "ro.dalvik.vm.enable_uffd_gc": "false",
         "persist.sys.fuse.passthrough.enable": "true",
-        "ro.sf.lcd_density": "320",
+        "ro.sf.lcd_density": "280",
         "ro.debuggable": "1",
         "ro.secure": "0",
         "ro.adb.secure": "0",
         "persist.service.adb.enable": "1",
         "persist.service.debuggable": "1",
-        "persist.sys.assert.panic": "true",
+        "persist.sys.assert.panic": "false",
         "persist.adb.notify": "0",
         "persist.sys.usb.config": "mtp,adb",
         "persist.sys.disable_rescue": "true",
@@ -514,7 +514,7 @@ patch_prop_file(
 patch_prop_file(
     my_prod_prop,
     overrides={
-        "ro.sf.lcd_density": "320",
+        "ro.sf.lcd_density": "280",
         "persist.sys.oplus.anim_level": "1",
     },
     strip_list=(),
@@ -534,10 +534,18 @@ patch_prop_file(
 )
 
 # Because /my_* live inside the single SAR root (not separate mountpoints), init does not
-# auto-load /my_*/build.prop. Merge all safe ColorOS 15 properties into /product/build.prop!
-prod_prop = root / "system/product/build.prop"
-if not prod_prop.exists():
-    prod_prop = root / "product/build.prop"
+# auto-load /my_*/build.prop. Merge all safe ColorOS 15 properties into /product/etc/build.prop!
+prod_prop = None
+for cand in (
+    root / "system/product/etc/build.prop",
+    root / "product/etc/build.prop",
+    root / "system/product/build.prop",
+    root / "product/build.prop",
+):
+    if cand.is_file():
+        prod_prop = cand
+        break
+assert prod_prop is not None, "[FATAL] Could not find product build.prop to merge /my_* properties!"
 
 skip_merge_prefixes = (
     "ro.product.vendor.",
@@ -605,6 +613,7 @@ if prod_prop.exists():
     for k, v in merged_kv.items():
         prod_lines.append(f"{k}={v}")
     prod_prop.write_text("\n".join(prod_lines) + "\n", encoding="utf-8")
+    assert len(merged_kv) >= 20, f"[FATAL] Expected >=20 merged /my_* props, got {len(merged_kv)}"
     print(f"  [PASS] Merged {len(merged_kv)} /my_* properties into {prod_prop.relative_to(root)}")
 
 print("  [PASS] build.prop patching complete")
