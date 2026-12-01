@@ -210,6 +210,94 @@ cp -f "$ASSETS_DIR/etc_pchm30/"* "$SYSEXT_DIR/etc/pchm30/"
 chmod 0644 "$SYS_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/pchm30/"*
 chmod 0755 "$SYSEXT_DIR/bin/hw/"pchm30-*
 
+# 6.5 Deduplicate property_contexts / service_contexts / hwservice_contexts against frozen Android 11 vendor
+echo "=== Deduplicating SELinux property/service/hwservice contexts against frozen PCHM30 vendor ==="
+python3 - "$WORK/merged" "$ASSETS_DIR/selinux" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+vdir = Path(sys.argv[2])
+
+def load_keys(path: Path) -> set[str]:
+    keys = set()
+    if not path.is_file():
+        return keys
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split()
+        if parts:
+            keys.add(parts[0])
+    return keys
+
+def dedup_context_family(kind: str, vendor_file: Path, target_files: list[Path]):
+    vendor_keys = load_keys(vendor_file)
+    seen = set(vendor_keys)
+    total_removed = 0
+    print(f"  [{kind}] Loaded {len(vendor_keys)} frozen vendor keys from {vendor_file.name}")
+    for tf in target_files:
+        if not tf.is_file():
+            continue
+        lines = tf.read_text(encoding="utf-8", errors="replace").splitlines()
+        out = []
+        removed_here = []
+        for line in lines:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                out.append(line)
+                continue
+            parts = s.split()
+            key = parts[0]
+            if key in seen:
+                reason = "VENDOR" if key in vendor_keys else "DUP"
+                out.append(f"# [COS15-DEDUP-{reason}] {line}")
+                removed_here.append((reason, key))
+                continue
+            seen.add(key)
+            out.append(line)
+        if removed_here:
+            tf.write_text("\n".join(out) + "\n", encoding="utf-8")
+            total_removed += len(removed_here)
+            sample = ", ".join(f"{k}({r})" for r, k in removed_here[:12])
+            more = f" ... (+{len(removed_here)-12} more)" if len(removed_here) > 12 else ""
+            print(f"    {tf.relative_to(root)}: removed {len(removed_here)} collisions: {sample}{more}")
+    print(f"  [{kind}] Total duplicate entries removed: {total_removed}")
+
+def collect_context_files(suffix: str) -> list[Path]:
+    ordered = [
+        root / f"system/etc/selinux/plat_{suffix}",
+        root / f"system/system_ext/etc/selinux/system_ext_{suffix}",
+        root / f"system_ext/etc/selinux/system_ext_{suffix}",
+        root / f"system/product/etc/selinux/product_{suffix}",
+        root / f"product/etc/selinux/product_{suffix}",
+    ]
+    found = []
+    seen_real = set()
+    for p in ordered:
+        if p.is_file():
+            rp = p.resolve()
+            if rp not in seen_real:
+                seen_real.add(rp)
+                found.append(p)
+    # Also scan all my_* partitions in sorted order
+    for my_dir in sorted(root.glob("my_*")):
+        if not my_dir.is_dir():
+            continue
+        for p in sorted(my_dir.rglob(f"*{suffix}*")):
+            if p.is_file():
+                rp = p.resolve()
+                if rp not in seen_real:
+                    seen_real.add(rp)
+                    found.append(p)
+    return found
+
+dedup_context_family("property_contexts", vdir / "vendor_property_contexts", collect_context_files("property_contexts"))
+dedup_context_family("service_contexts", vdir / "vendor_service_contexts", collect_context_files("service_contexts"))
+dedup_context_family("hwservice_contexts", vdir / "vendor_hwservice_contexts", collect_context_files("hwservice_contexts"))
+PY
+
 echo "===== 7. APPLYING COLOROS 15 BUILD.PROP & MY_PRODUCT PATCHES ====="
 python3 - "$WORK/merged" <<'PY'
 from pathlib import Path
@@ -346,19 +434,8 @@ for fc in \
     echo "" >> "$FC_MERGED"
   fi
 done
-# Add any my_* file_contexts
-while IFS= read -r -d '' mfc; do
-  echo "  Adding my_* file_contexts: $mfc"
-  cat "$mfc" >> "$FC_MERGED"
-  echo "" >> "$FC_MERGED"
-done < <(find "$WORK/merged"/my_* -name '*file_contexts*' -type f -print0 2>/dev/null || true)
-
-# Add PCHM30 custom file contexts
-cat >> "$FC_MERGED" <<'EOF_FC'
-/system_ext/bin/hw/pchm30-fingerprint-bridge   u:object_r:hal_fingerprint_default_exec:s0
-/system_ext/bin/hw/pchm30-qcril-audio-bridge   u:object_r:system_file:s0
-/system_ext/etc/pchm30(/.*)?                   u:object_r:system_file:s0
-/system_ext/apex/com\.android\.vndk\.v30\.apex u:object_r:system_file:s0
+# Add default fallback contexts for my_* BEFORE my_* specific file_contexts (last-match-wins)
+cat >> "$FC_MERGED" <<'EOF_MY_FC'
 /my_product(/.*)?                              u:object_r:system_file:s0
 /my_stock(/.*)?                                u:object_r:system_file:s0
 /my_heytap(/.*)?                               u:object_r:system_file:s0
@@ -369,6 +446,21 @@ cat >> "$FC_MERGED" <<'EOF_FC'
 /my_manifest(/.*)?                             u:object_r:system_file:s0
 /my_company(/.*)?                              u:object_r:system_file:s0
 /my_preload(/.*)?                              u:object_r:system_file:s0
+EOF_MY_FC
+
+# Add any my_* file_contexts
+while IFS= read -r -d '' mfc; do
+  echo "  Adding my_* file_contexts: $mfc"
+  cat "$mfc" >> "$FC_MERGED"
+  echo "" >> "$FC_MERGED"
+done < <(find "$WORK/merged"/my_* -name '*file_contexts*' -type f -print0 2>/dev/null || true)
+
+# Add PCHM30 custom file contexts (highest priority)
+cat >> "$FC_MERGED" <<'EOF_FC'
+/system_ext/bin/hw/pchm30-fingerprint-bridge   u:object_r:hal_fingerprint_default_exec:s0
+/system_ext/bin/hw/pchm30-qcril-audio-bridge   u:object_r:system_file:s0
+/system_ext/etc/pchm30(/.*)?                   u:object_r:system_file:s0
+/system_ext/apex/com\.android\.vndk\.v30\.apex u:object_r:system_file:s0
 EOF_FC
 
 SYS_IMG="$OUT_DIR/system-cos15-erofs.img"
