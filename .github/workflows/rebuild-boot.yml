@@ -6,11 +6,19 @@ on:
       selinux_mode:
         description: 'Boot SELinux mode'
         required: true
-        default: 'permissive'
+        default: 'enforcing'
         type: choice
         options:
-          - 'permissive'
           - 'enforcing'
+          - 'permissive'
+      debug_kmsg:
+        description: 'Add printk.devkmsg=on (1=yes, 0=no)'
+        required: true
+        default: '1'
+        type: choice
+        options:
+          - '1'
+          - '0'
 
 permissions:
   contents: write
@@ -42,7 +50,8 @@ jobs:
           ./scripts/patch_boot_cos15.sh \
             /tmp/boot_work/boot-run8.img \
             /tmp/boot_work/boot-cos15.img \
-            "${{ inputs.selinux_mode }}"
+            "${{ inputs.selinux_mode }}" \
+            "${{ inputs.debug_kmsg }}"
           sha256sum /tmp/boot_work/boot-cos15.img
 
       - name: Upload boot-cos15.img to Release boot-cos15-debug

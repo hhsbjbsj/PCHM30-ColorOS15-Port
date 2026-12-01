@@ -6,9 +6,10 @@
 # 4. Optionally set androidboot.selinux=permissive for first-boot bringup
 set -Eeuo pipefail
 
-BOOT_IN="${1:?usage: patch_boot_cos15.sh <boot-in.img> <boot-out.img> [permissive|enforcing]}"
-BOOT_OUT="${2:?usage: patch_boot_cos15.sh <boot-in.img> <boot-out.img> [permissive|enforcing]}"
-SELINUX_MODE="${3:-permissive}"
+BOOT_IN="${1:?usage: patch_boot_cos15.sh <boot-in.img> <boot-out.img> [permissive|enforcing] [debug_kmsg:0|1]}"
+BOOT_OUT="${2:?usage: patch_boot_cos15.sh <boot-in.img> <boot-out.img> [permissive|enforcing] [debug_kmsg:0|1]}"
+SELINUX_MODE="${3:-enforcing}"
+DEBUG_KMSG="${4:-0}"
 MAGISKBOOT="${MAGISKBOOT:-magiskboot}"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/boot-cos15.XXXXXX")"
@@ -23,27 +24,28 @@ echo "===== UNPACKING BOOT IMAGE ====="
 echo "=== Original boot header ==="
 cat header
 
-if [ "$SELINUX_MODE" = "permissive" ]; then
-  python3 - <<'PY'
+python3 - "$SELINUX_MODE" "$DEBUG_KMSG" <<'PY'
+import sys, re
 from pathlib import Path
-import re
+mode = sys.argv[1]
+dbg = sys.argv[2] == "1"
 p = Path("header")
 s = p.read_text(encoding="utf-8")
 lines = []
 for line in s.splitlines():
     if line.startswith("cmdline="):
-        if "androidboot.selinux=" in line:
-            line = re.sub(r"androidboot\.selinux=\S+", "androidboot.selinux=permissive", line)
-        else:
+        # Remove any pre-existing androidboot.selinux=
+        line = re.sub(r"\s*androidboot\.selinux=\S+", "", line)
+        if mode == "permissive":
             line = line + " androidboot.selinux=permissive"
-        if "printk.devkmsg=" not in line:
-            line = line + " printk.devkmsg=on"
+        if dbg or mode == "permissive":
+            if "printk.devkmsg=" not in line:
+                line = line + " printk.devkmsg=on"
     lines.append(line)
 p.write_text("\n".join(lines) + "\n", encoding="utf-8")
 PY
-  echo "=== Updated cmdline (permissive + printk.devkmsg=on) ==="
-  grep '^cmdline=' header
-fi
+echo "=== Updated cmdline (selinux=${SELINUX_MODE}, debug_kmsg=${DEBUG_KMSG}) ==="
+grep '^cmdline=' header
 
 if [ ! -f ramdisk.cpio ]; then
   echo "[FATAL] ramdisk.cpio not found in boot.img!"
