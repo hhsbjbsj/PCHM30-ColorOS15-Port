@@ -1,0 +1,59 @@
+name: Fast Rebuild boot-cos15.img Only
+
+on:
+  workflow_dispatch:
+    inputs:
+      selinux_mode:
+        description: 'Boot SELinux mode'
+        required: true
+        default: 'permissive'
+        type: choice
+        options:
+          - 'permissive'
+          - 'enforcing'
+
+permissions:
+  contents: write
+
+jobs:
+  rebuild-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install magiskboot + cpio
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update && sudo apt-get install -y cpio unzip
+          curl -fSL "https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk" -o /tmp/magisk.apk
+          unzip -o -j /tmp/magisk.apk lib/x86_64/libmagiskboot.so -d /tmp
+          sudo install -m 0755 /tmp/libmagiskboot.so /usr/local/bin/magiskboot
+          rm -f /tmp/magisk.apk /tmp/libmagiskboot.so
+
+      - name: Download boot-run8.img and patch into boot-cos15.img
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/boot_work
+          gh release download pchm30-assets-v1 -p boot-run8.img -D /tmp/boot_work
+          chmod +x scripts/patch_boot_cos15.sh
+          ./scripts/patch_boot_cos15.sh \
+            /tmp/boot_work/boot-run8.img \
+            /tmp/boot_work/boot-cos15.img \
+            "${{ inputs.selinux_mode }}"
+          sha256sum /tmp/boot_work/boot-cos15.img
+
+      - name: Upload boot-cos15.img to Release boot-cos15-debug
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          if gh release view boot-cos15-debug >/dev/null 2>&1; then
+            gh release upload boot-cos15-debug /tmp/boot_work/boot-cos15.img --clobber
+          else
+            gh release create boot-cos15-debug /tmp/boot_work/boot-cos15.img \
+              --title "boot-cos15.img (printk.devkmsg=on debug)" \
+              --notes "Repacked with magiskboot + EROFS /system + printk.devkmsg=on + selinux=${{ inputs.selinux_mode }}"
+          fi

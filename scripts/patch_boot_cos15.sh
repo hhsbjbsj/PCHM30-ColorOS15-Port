@@ -26,20 +26,22 @@ cat header
 if [ "$SELINUX_MODE" = "permissive" ]; then
   python3 - <<'PY'
 from pathlib import Path
+import re
 p = Path("header")
 s = p.read_text(encoding="utf-8")
 lines = []
 for line in s.splitlines():
     if line.startswith("cmdline="):
         if "androidboot.selinux=" in line:
-            import re
             line = re.sub(r"androidboot\.selinux=\S+", "androidboot.selinux=permissive", line)
         else:
             line = line + " androidboot.selinux=permissive"
+        if "printk.devkmsg=" not in line:
+            line = line + " printk.devkmsg=on"
     lines.append(line)
 p.write_text("\n".join(lines) + "\n", encoding="utf-8")
 PY
-  echo "=== Updated cmdline (permissive) ==="
+  echo "=== Updated cmdline (permissive + printk.devkmsg=on) ==="
   grep '^cmdline=' header
 fi
 
