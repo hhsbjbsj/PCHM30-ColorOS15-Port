@@ -67,25 +67,25 @@ jobs:
           payload-dumper-go -h || true
           magiskboot 2>&1 | head -n 5 || true
 
-      - name: Download PCHM30 base assets (Run8 boot.img + VNDK 30 APEX)
+      - name: Download PCHM30 base assets (Run9 boot.img + VNDK 30 APEX)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
           mkdir -p /tmp/base_assets
           gh release download pchm30-assets-v1 \
-            -p boot-run8.img \
+            -p boot-run9.img \
             -p com.android.vndk.v30.apex \
             -D /tmp/base_assets
           ls -lh /tmp/base_assets
 
-      - name: Build patched boot-cos15.img (EROFS /system + no euclid my_manifest)
+      - name: Build patched boot-cos15.img (Run9 kernel + EROFS /system + no euclid my_* overrides)
         run: |
           set -Eeuo pipefail
           mkdir -p /tmp/cos15_out
           chmod +x scripts/patch_boot_cos15.sh scripts/build_cos15_erofs.sh
           ./scripts/patch_boot_cos15.sh \
-            /tmp/base_assets/boot-run8.img \
+            /tmp/base_assets/boot-run9.img \
             /tmp/cos15_out/boot-cos15.img \
             "${{ inputs.selinux_mode }}"
 

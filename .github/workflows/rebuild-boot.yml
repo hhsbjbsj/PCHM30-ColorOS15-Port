@@ -39,16 +39,16 @@ jobs:
           sudo install -m 0755 /tmp/libmagiskboot.so /usr/local/bin/magiskboot
           rm -f /tmp/magisk.apk /tmp/libmagiskboot.so
 
-      - name: Download boot-run8.img and patch into boot-cos15.img
+      - name: Download boot-run9.img and patch into boot-cos15.img
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
           mkdir -p /tmp/boot_work
-          gh release download pchm30-assets-v1 -p boot-run8.img -D /tmp/boot_work
+          gh release download pchm30-assets-v1 -p boot-run9.img -D /tmp/boot_work
           chmod +x scripts/patch_boot_cos15.sh
           ./scripts/patch_boot_cos15.sh \
-            /tmp/boot_work/boot-run8.img \
+            /tmp/boot_work/boot-run9.img \
             /tmp/boot_work/boot-cos15.img \
             "${{ inputs.selinux_mode }}" \
             "${{ inputs.debug_kmsg }}"

@@ -85,9 +85,15 @@ for fp in fstabs:
             new_lines.append(line)
             continue
         parts = stripped.split()
-        # Drop any euclid/my_manifest mount so ColorOS 15's /my_manifest in system is used
-        if len(parts) >= 2 and (parts[1] == "/my_manifest" or "my_manifest.img" in parts[0]):
-            print(f"  [DROP my_manifest] {line}")
+        # Drop ALL euclid /my_* loop & bind mounts so our merged ColorOS 15 /my_* dirs in EROFS root are NOT hidden by empty tmpfs!
+        # Keep ONLY /vendor/euclid/odm.img -> /odm and opporeserve2 -> /mnt/vendor/opporeserve!
+        if len(parts) >= 2 and (
+            parts[1].startswith("/my_")
+            or parts[1].startswith("/mnt/product/my_")
+            or "/euclid/my_" in parts[0]
+            or parts[0].startswith("/mnt/product/my_")
+        ):
+            print(f"  [DROP my_* mount] {line}")
             new_lines.append(f"# [COS15-PORT-REMOVED] {line}")
             removed_manifest_count += 1
             continue

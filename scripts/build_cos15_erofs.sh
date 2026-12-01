@@ -241,9 +241,11 @@ keytool -genkeypair -v \
 apksigner sign \
   --ks "$APEX_WORK/vndk30.jks" \
   --ks-pass pass:android --key-pass pass:android --ks-key-alias vndk30 \
-  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
   --out "$SYSEXT_DIR/apex/com.android.vndk.v30.apex" \
   "$APEX_WORK/aligned.apex"
+rm -f "$SYSEXT_DIR/apex/com.android.vndk.v30.apex.idsig"
+[ ! -f "$SYSEXT_DIR/apex/com.android.vndk.v30.apex.idsig" ]
 chmod 0644 "$SYSEXT_DIR/apex/com.android.vndk.v30.apex"
 
 # Hard self-verification gates on final signed com.android.vndk.v30.apex
@@ -315,9 +317,16 @@ else:
 PY
 
 # 6.4 PCHM30 init scripts, bridges, audio XMLs
+# Skip pchm30-fingerprint-bridge on ColorOS 15: stock vendor.oplus.hardware.biometrics.fingerprint@2.1-service runs natively!
 cp -f "$ASSETS_DIR/init_sys/"*.rc "$SYS_DIR/etc/init/"
-cp -f "$ASSETS_DIR/init_sysext/"*.rc "$SYSEXT_DIR/etc/init/"
-cp -f "$ASSETS_DIR/bin_hw/"* "$SYSEXT_DIR/bin/hw/"
+for rc in "$ASSETS_DIR/init_sysext/"*.rc; do
+  [ "$(basename "$rc")" = "pchm30-fingerprint-bridge.rc" ] && continue
+  cp -f "$rc" "$SYSEXT_DIR/etc/init/"
+done
+for bin in "$ASSETS_DIR/bin_hw/"*; do
+  [ "$(basename "$bin")" = "pchm30-fingerprint-bridge" ] && continue
+  cp -f "$bin" "$SYSEXT_DIR/bin/hw/"
+done
 cp -f "$ASSETS_DIR/etc_pchm30/"* "$SYSEXT_DIR/etc/pchm30/"
 chmod 0644 "$SYS_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/pchm30/"*
 chmod 0755 "$SYSEXT_DIR/bin/hw/"pchm30-*
@@ -526,12 +535,52 @@ patch_prop_file(
 print("  [PASS] build.prop patching complete")
 PY
 
-# Remove donor-specific display/device overlay APKs that hardcode 1264x2780/1440p cutouts
+# Remove donor-specific display/device/optical-FOD overlay APKs that hardcode 1240x2772/punch-hole
 if [ -d "$WORK/merged/my_product/overlay" ]; then
   echo "=== Checking my_product/overlay APKs ==="
   ls -la "$WORK/merged/my_product/overlay"
-  # Remove donor display cutout overlays (keep generic oplus theme/system overlays)
-  find "$WORK/merged/my_product/overlay" -maxdepth 2 -iname '*cutout*' -o -iname '*display*round*' -print -delete 2>/dev/null || true
+  find "$WORK/merged/my_product/overlay" -maxdepth 2 \( \
+    -iname '*cutout*' -o -iname '*display*round*' -o -iname '*display.product*' \
+    -o -iname '*SystemUIResOverlay.23803*' -o -iname 'SystemUIFingerprintRes_*' \
+  \) -print -delete 2>/dev/null || true
+fi
+
+# Adapt ColorOS 15 bootanimation desc.txt from 1240x2772 -> 720x1600 (keep ZIP_STORED!)
+if [ -d "$WORK/merged/my_product/media/bootanimation" ]; then
+  echo "=== Adapting ColorOS 15 bootanimation for 720x1600 ==="
+  python3 - "$WORK/merged/my_product/media/bootanimation" "$SYS_DIR/media/bootanimation" <<'PY'
+import sys, zipfile, re, shutil
+from pathlib import Path
+
+src_dir = Path(sys.argv[1])
+fallback_dir = Path(sys.argv[2])
+fallback_dir.mkdir(parents=True, exist_ok=True)
+
+for name in ("bootanimation.zip", "rbootanimation.zip"):
+    zp = src_dir / name
+    if not zp.is_file():
+        continue
+    tmp = zp.with_suffix(".tmp.zip")
+    with zipfile.ZipFile(zp, "r") as zin, zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_STORED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "desc.txt":
+                txt = data.decode("utf-8", errors="replace")
+                # Scale donor 1240x2772 box (g 1240 412 0 712 60) -> PCHM30 720x1600 (g 720 240 0 411 60)
+                new_txt = re.sub(r"(?m)^g\s+1240\s+412\s+0\s+712\s+(\d+)", r"g 720 240 0 411 \1", txt)
+                if new_txt == txt:
+                    new_txt = re.sub(r"(?m)^(\s*)1240\s+2772\s+(\d+)", r"\g<1>720 1600 \2", txt)
+                print(f"  [{name}] desc.txt updated:\n{new_txt.strip()}")
+                data = new_txt.encode("utf-8")
+            zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+            zi.compress_type = zipfile.ZIP_STORED
+            zout.writestr(zi, data)
+    shutil.move(str(tmp), str(zp))
+    zp.chmod(0o644)
+    # Also install a fallback copy into /system/media/bootanimation/
+    shutil.copy2(str(zp), str(fallback_dir / name))
+    (fallback_dir / name).chmod(0o644)
+PY
 fi
 
 echo "=== Post-debloat merged tree size (uncompressed) ==="
