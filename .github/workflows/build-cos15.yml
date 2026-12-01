@@ -51,16 +51,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y erofs-utils aria2 zstd cpio unzip file android-sdk-libsparse-utils
 
-          # Install payload-dumper-go
-          PD_URL="$(curl -s https://api.github.com/repos/ssut/payload-dumper-go/releases/latest | grep -oE 'https://[^"]+linux_amd64\.tar\.gz' | head -n 1)"
-          curl -fSL "$PD_URL" -o /tmp/pd.tar.gz
+          # Install pinned payload-dumper-go (2.1.0)
+          curl -fSL "https://github.com/ssut/payload-dumper-go/releases/download/2.1.0/payload-dumper-go_2.1.0_linux_amd64.tar.gz" -o /tmp/pd.tar.gz
           tar -xzf /tmp/pd.tar.gz -C /tmp
           sudo install -m 0755 /tmp/payload-dumper-go /usr/local/bin/payload-dumper-go
           rm -f /tmp/pd.tar.gz /tmp/payload-dumper-go
 
-          # Install magiskboot (from official topjohnwu/Magisk APK x86_64)
-          MAGISK_URL="$(curl -s https://api.github.com/repos/topjohnwu/Magisk/releases/latest | grep -oE 'https://[^"]+Magisk-v[0-9.]+\.apk' | head -n 1)"
-          curl -fSL "$MAGISK_URL" -o /tmp/magisk.apk
+          # Install pinned magiskboot (from official topjohnwu/Magisk v31.1 APK x86_64)
+          curl -fSL "https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk" -o /tmp/magisk.apk
           unzip -o -j /tmp/magisk.apk lib/x86_64/libmagiskboot.so -d /tmp
           sudo install -m 0755 /tmp/libmagiskboot.so /usr/local/bin/magiskboot
           rm -f /tmp/magisk.apk /tmp/libmagiskboot.so
