@@ -327,6 +327,7 @@ remove_prefixes = (
     "persist.sys.fuse.passthrough.enable",
     "ro.sf.lcd_density",
     "ro.adb.secure",
+    "ro.secure",
     "ro.debuggable",
 )
 
@@ -374,7 +375,10 @@ patch_prop_file(
         "persist.sys.fuse.passthrough.enable": "true",
         "ro.sf.lcd_density": "320",
         "ro.debuggable": "1",
+        "ro.secure": "0",
         "ro.adb.secure": "0",
+        "persist.service.adb.enable": "1",
+        "persist.service.debuggable": "1",
         "persist.adb.notify": "0",
         "persist.sys.usb.config": "mtp,adb",
         "persist.sys.disable_rescue": "true",
@@ -460,6 +464,7 @@ cat >> "$FC_MERGED" <<'EOF_FC'
 /system_ext/bin/hw/pchm30-fingerprint-bridge   u:object_r:hal_fingerprint_default_exec:s0
 /system_ext/bin/hw/pchm30-qcril-audio-bridge   u:object_r:system_file:s0
 /system_ext/etc/pchm30(/.*)?                   u:object_r:system_file:s0
+/system_ext/etc/pchm30/fstab\.qcom             u:object_r:vendor_configs_file:s0
 /system_ext/apex/com\.android\.vndk\.v30\.apex u:object_r:system_file:s0
 EOF_FC
 
