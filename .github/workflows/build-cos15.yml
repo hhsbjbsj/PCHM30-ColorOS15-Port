@@ -63,7 +63,7 @@ jobs:
           sudo install -m 0755 /tmp/libmagiskboot.so /usr/local/bin/magiskboot
           rm -f /tmp/magisk.apk /tmp/libmagiskboot.so
 
-          mkfs.erofs --version
+          mkfs.erofs --help | head -n 3 || true
           payload-dumper-go -h || true
           magiskboot 2>&1 | head -n 5 || true
 
