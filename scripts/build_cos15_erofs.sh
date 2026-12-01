@@ -156,8 +156,120 @@ mkdir -p "$SYSEXT_DIR/apex" "$SYSEXT_DIR/etc/init" "$SYSEXT_DIR/bin/hw" "$SYSEXT
          "$SYS_DIR/etc/init" "$SYS_DIR/etc/selinux/mapping" "$SYS_DIR/etc/vintf"
 
 # 6.1 VNDK 30 APEX (critical for Android 11 frozen vendor!)
-cp -f "$VNDK_APEX" "$SYSEXT_DIR/apex/com.android.vndk.v30.apex"
+# Patch AndroidManifest.xml minSdkVersion (37 from A17 Miku -> 30 for ColorOS 15 SDK 35),
+# preserve apex_payload.img byte-for-byte with 4096-byte page alignment, and re-sign with apksigner.
+echo "=== Patching com.android.vndk.v30.apex minSdkVersion (37 -> 30) & re-signing ==="
+aapt dump xmltree "$VNDK_APEX" AndroidManifest.xml | grep -iE 'sdk|version|package' || true
+APEX_WORK="$WORK/vndk30_repack"
+rm -rf "$APEX_WORK"
+mkdir -p "$APEX_WORK"
+
+python3 - "$VNDK_APEX" "$APEX_WORK/unsigned.apex" "$APEX_WORK/orig_hashes.json" <<'PY'
+import sys, struct, zipfile, hashlib, json
+
+src_apex, dst_apex, hash_out = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def patch_axml(data: bytes) -> tuple[bytes, list[str]]:
+    buf = bytearray(data)
+    changes = []
+    if len(buf) < 8 or struct.unpack_from("<H", buf, 0)[0] != 0x0003:
+        raise SystemExit("[FATAL] AndroidManifest.xml is not valid binary AXML")
+    total_size = struct.unpack_from("<I", buf, 4)[0]
+    pos = 8
+    res_ids = []
+    while pos + 8 <= total_size:
+        ctype, hdr_sz, csize = struct.unpack_from("<HHI", buf, pos)
+        if csize < 8:
+            break
+        if ctype == 0x0180:  # RES_XML_RESOURCE_MAP_TYPE
+            count = (csize - hdr_sz) // 4
+            res_ids = list(struct.unpack_from(f"<{count}I", buf, pos + hdr_sz))
+        elif ctype == 0x0102:  # RES_XML_START_ELEMENT_TYPE
+            attr_start, attr_size, attr_count = struct.unpack_from("<HHH", buf, pos + hdr_sz + 8)
+            base = pos + hdr_sz + attr_start
+            for i in range(attr_count):
+                off = base + i * attr_size
+                name_idx = struct.unpack_from("<I", buf, off + 4)[0]
+                data_type = buf[off + 15]
+                data_val = struct.unpack_from("<I", buf, off + 16)[0]
+                rid = res_ids[name_idx] if name_idx < len(res_ids) else 0
+                if data_type == 0x10:  # TYPE_INT_DEC
+                    if rid == 0x0101020c and data_val > 30:  # android:minSdkVersion
+                        struct.pack_into("<I", buf, off + 16, 30)
+                        changes.append(f"minSdkVersion:{data_val}->30")
+                    elif rid == 0x01010270 and data_val > 30:  # android:targetSdkVersion
+                        struct.pack_into("<I", buf, off + 16, 30)
+                        changes.append(f"targetSdkVersion:{data_val}->30")
+                    elif rid == 0x01010572 and data_val > 35:  # android:compileSdkVersion
+                        struct.pack_into("<I", buf, off + 16, 35)
+                        changes.append(f"compileSdkVersion:{data_val}->35")
+                    elif data_val == 37:  # e.g. platformBuildVersionCode=37
+                        struct.pack_into("<I", buf, off + 16, 35)
+                        changes.append(f"attr(rid={hex(rid)}):37->35")
+        pos += csize
+    return bytes(buf), changes
+
+orig_hashes = {}
+with zipfile.ZipFile(src_apex, "r") as zin, zipfile.ZipFile(dst_apex, "w") as zout:
+    for info in zin.infolist():
+        if info.filename.startswith("META-INF/"):
+            continue
+        raw = zin.read(info.filename)
+        if info.filename in ("apex_payload.img", "apex_pubkey"):
+            orig_hashes[info.filename] = hashlib.sha256(raw).hexdigest()
+        if info.filename == "AndroidManifest.xml":
+            raw, changes = patch_axml(raw)
+            print("  Patched AndroidManifest.xml:", ", ".join(changes))
+            assert any(c.startswith("minSdkVersion:") for c in changes), "[FATAL] minSdkVersion not patched!"
+        # Preserve compression (apex_payload.img MUST stay ZIP_STORED)
+        zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+        zi.compress_type = zipfile.ZIP_STORED if info.filename in ("apex_payload.img", "apex_pubkey", "apex_manifest.pb", "apex_build_info.pb") else info.compress_type
+        zi.external_attr = info.external_attr
+        zout.writestr(zi, raw)
+
+with open(hash_out, "w") as f:
+    json.dump(orig_hashes, f)
+PY
+
+zipalign -f 4096 "$APEX_WORK/unsigned.apex" "$APEX_WORK/aligned.apex"
+keytool -genkeypair -v \
+  -keystore "$APEX_WORK/vndk30.jks" \
+  -storepass android -keypass android \
+  -alias vndk30 -keyalg RSA -keysize 2048 -validity 10000 \
+  -dname "CN=PCHM30 ColorOS15 Port, OU=VNDK30, O=Android, C=US" >/dev/null 2>&1
+
+apksigner sign \
+  --ks "$APEX_WORK/vndk30.jks" \
+  --ks-pass pass:android --key-pass pass:android --ks-key-alias vndk30 \
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+  --out "$SYSEXT_DIR/apex/com.android.vndk.v30.apex" \
+  "$APEX_WORK/aligned.apex"
 chmod 0644 "$SYSEXT_DIR/apex/com.android.vndk.v30.apex"
+
+# Hard self-verification gates on final signed com.android.vndk.v30.apex
+apksigner verify --verbose "$SYSEXT_DIR/apex/com.android.vndk.v30.apex"
+aapt dump xmltree "$SYSEXT_DIR/apex/com.android.vndk.v30.apex" AndroidManifest.xml | grep -iE 'sdk|version|package' | tee "$APEX_WORK/manifest_after.txt"
+grep -q 'minSdkVersion.*0x1e' "$APEX_WORK/manifest_after.txt"
+! grep -Eq '(minSdkVersion|targetSdkVersion|compileSdkVersion).*0x25([^0-9a-fA-F]|$)' "$APEX_WORK/manifest_after.txt"
+python3 - "$SYSEXT_DIR/apex/com.android.vndk.v30.apex" "$APEX_WORK/orig_hashes.json" <<'PY'
+import sys, struct, zipfile, hashlib, json
+apex_path, hash_path = sys.argv[1], sys.argv[2]
+expected = json.load(open(hash_path))
+with zipfile.ZipFile(apex_path, "r") as zf, open(apex_path, "rb") as raw_f:
+    info = zf.getinfo("apex_payload.img")
+    assert info.compress_type == zipfile.ZIP_STORED, f"apex_payload.img is not STORED: {info.compress_type}"
+    raw_f.seek(info.header_offset)
+    sig, _, _, _, _, _, _, _, _, fname_len, extra_len = struct.unpack("<IHHHHHIIIHH", raw_f.read(30))
+    assert sig == 0x04034b50
+    data_offset = info.header_offset + 30 + fname_len + extra_len
+    print(f"  [GATE] apex_payload.img offset={data_offset} (mod 4096 = {data_offset % 4096}), size={info.file_size}")
+    assert data_offset % 4096 == 0, f"apex_payload.img NOT 4096-aligned! offset={data_offset}"
+    for k, h in expected.items():
+        actual = hashlib.sha256(zf.read(k)).hexdigest()
+        assert actual == h, f"{k} SHA256 changed!"
+print("  [PASS] com.android.vndk.v30.apex patched (minSdk=30), 4KB-aligned, payload untouched, apksigner verified!")
+PY
+rm -rf "$APEX_WORK"
 
 # 6.2 SELinux 30.0 mapping (only add if donor lacks it)
 for cil in 30.0.cil 30.0.compat.cil; do
@@ -379,6 +491,7 @@ patch_prop_file(
         "ro.adb.secure": "0",
         "persist.service.adb.enable": "1",
         "persist.service.debuggable": "1",
+        "persist.sys.assert.panic": "true",
         "persist.adb.notify": "0",
         "persist.sys.usb.config": "mtp,adb",
         "persist.sys.disable_rescue": "true",

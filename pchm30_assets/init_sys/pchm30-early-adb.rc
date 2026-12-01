@@ -1,4 +1,5 @@
-# USB FunctionFS is set up by the frozen vendor's USB init actions.
+# USB FunctionFS (/dev/usb-ffs/adb) is mounted by frozen vendor's init.qcom.usb.rc on boot.
+# Never start adbd before sys.usb.configfs=1, otherwise adbd misses /dev/usb-ffs/adb/ep0.
 on property:sys.usb.configfs=1 && property:ro.debuggable=1
     setprop persist.sys.usb.config adb
     setprop sys.usb.config adb
@@ -6,8 +7,3 @@ on property:sys.usb.configfs=1 && property:ro.debuggable=1
 on property:ro.persistent_properties.ready=true && property:sys.usb.configfs=1 && property:ro.debuggable=1
     setprop persist.sys.usb.config adb
     setprop sys.usb.config adb
-
-on post-fs-data
-    setprop persist.sys.usb.config adb
-    setprop sys.usb.config adb
-    start adbd
