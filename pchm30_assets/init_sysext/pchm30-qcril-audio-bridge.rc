@@ -1,9 +1,4 @@
-service pchm30-qcril-audio-bridge /system_ext/bin/hw/pchm30-qcril-audio-bridge
-    class main
-    user radio
-    group radio audio
-    restart_period 5
-
+# PCHM30 audio XML bind-mounts + stop vendor.atfwd (ColorOS 15 handles qcril natively)
 on init
     stop vendor.atfwd
 

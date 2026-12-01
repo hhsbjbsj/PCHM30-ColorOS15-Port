@@ -316,20 +316,24 @@ else:
     print(f"  Merged {added} PCHM30 HAL entries into donor compatibility_matrix.device.xml")
 PY
 
-# 6.4 PCHM30 init scripts, bridges, audio XMLs
-# Skip pchm30-fingerprint-bridge on ColorOS 15: stock vendor.oplus.hardware.biometrics.fingerprint@2.1-service runs natively!
+# 6.4 PCHM30 init scripts, fingerprint bridge (+ HIDL .so & VINTF manifest), and audio XMLs
+mkdir -p "$SYSEXT_DIR/lib64" "$SYSEXT_DIR/etc/vintf/manifest"
 cp -f "$ASSETS_DIR/init_sys/"*.rc "$SYS_DIR/etc/init/"
-for rc in "$ASSETS_DIR/init_sysext/"*.rc; do
-  [ "$(basename "$rc")" = "pchm30-fingerprint-bridge.rc" ] && continue
-  cp -f "$rc" "$SYSEXT_DIR/etc/init/"
-done
-for bin in "$ASSETS_DIR/bin_hw/"*; do
-  [ "$(basename "$bin")" = "pchm30-fingerprint-bridge" ] && continue
-  cp -f "$bin" "$SYSEXT_DIR/bin/hw/"
-done
+cp -f "$ASSETS_DIR/init_sysext/"*.rc "$SYSEXT_DIR/etc/init/"
+cp -f "$ASSETS_DIR/bin_hw/pchm30-fingerprint-bridge" "$SYSEXT_DIR/bin/hw/"
+cp -f "$ASSETS_DIR/lib64/vendor.pchm30.hardware.biometrics.fingerprint@2.1.so" "$SYSEXT_DIR/lib64/"
+cp -f "$ASSETS_DIR/vintf/pchm30-fingerprint-bridge.xml" "$SYSEXT_DIR/etc/vintf/manifest/"
 cp -f "$ASSETS_DIR/etc_pchm30/"* "$SYSEXT_DIR/etc/pchm30/"
-chmod 0644 "$SYS_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/pchm30/"*
-chmod 0755 "$SYSEXT_DIR/bin/hw/"pchm30-*
+chmod 0644 "$SYS_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/pchm30/"* \
+           "$SYSEXT_DIR/lib64/vendor.pchm30.hardware.biometrics.fingerprint@2.1.so" \
+           "$SYSEXT_DIR/etc/vintf/manifest/pchm30-fingerprint-bridge.xml"
+chmod 0755 "$SYSEXT_DIR/bin/hw/pchm30-fingerprint-bridge"
+
+# Remove PJF110 optical under-display fingerprint feature so ColorOS 15 uses PCHM30 rear capacitive fingerprint
+if [ -f "$WORK/merged/my_product/etc/permissions/com.oppo.features_allnet_android.xml" ]; then
+  sed -i '/oppo\.hardware\.fingerprint\.optical\.support/d' "$WORK/merged/my_product/etc/permissions/com.oppo.features_allnet_android.xml"
+  echo "  [PASS] Stripped oppo.hardware.fingerprint.optical.support (rear capacitive fingerprint active)"
+fi
 
 # 6.5 Deduplicate property_contexts / service_contexts / hwservice_contexts against frozen Android 11 vendor
 echo "=== Deduplicating SELinux property/service/hwservice contexts against frozen PCHM30 vendor ==="
@@ -750,7 +754,8 @@ done < <(find "$WORK/merged"/my_* -name '*file_contexts*' -type f -print0 2>/dev
 # Add PCHM30 custom file contexts (highest priority)
 cat >> "$FC_MERGED" <<'EOF_FC'
 /system_ext/bin/hw/pchm30-fingerprint-bridge   u:object_r:hal_fingerprint_default_exec:s0
-/system_ext/bin/hw/pchm30-qcril-audio-bridge   u:object_r:system_file:s0
+/system_ext/lib64/vendor\.pchm30\..*\.so       u:object_r:system_lib_file:s0
+/system_ext/etc/vintf/manifest/pchm30-fingerprint-bridge\.xml u:object_r:system_file:s0
 /system_ext/etc/pchm30(/.*)?                   u:object_r:system_file:s0
 /system_ext/etc/pchm30/fstab\.qcom             u:object_r:vendor_configs_file:s0
 /system_ext/apex/com\.android\.vndk\.v30\.apex u:object_r:system_file:s0
