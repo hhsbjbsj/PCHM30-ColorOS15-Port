@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Patch live verified PCHM30 Run #8 boot.img into boot-cos15.img:
+# 1. Switch /system first_stage_mount entry in ramdisk fstab from ext4 -> erofs (strip barrier=1/avb)
+# 2. Remove /vendor/euclid/my_manifest.img -> /my_manifest mount so ColorOS 15 /my_manifest is preserved
+# 3. Keep /vendor and /vendor/euclid/odm.img -> /odm intact
+# 4. Optionally set androidboot.selinux=permissive for first-boot bringup
+set -Eeuo pipefail
+
+BOOT_IN="${1:?usage: patch_boot_cos15.sh <boot-in.img> <boot-out.img> [permissive|enforcing]}"
+BOOT_OUT="${2:?usage: patch_boot_cos15.sh <boot-in.img> <boot-out.img> [permissive|enforcing]}"
+SELINUX_MODE="${3:-permissive}"
+MAGISKBOOT="${MAGISKBOOT:-magiskboot}"
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/boot-cos15.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+cp -f "$BOOT_IN" "$WORK/boot.img"
+cd "$WORK"
+
+echo "===== UNPACKING BOOT IMAGE ====="
+"$MAGISKBOOT" unpack -h boot.img
+
+echo "=== Original boot header ==="
+cat header
+
+if [ "$SELINUX_MODE" = "permissive" ]; then
+  python3 - <<'PY'
+from pathlib import Path
+p = Path("header")
+s = p.read_text(encoding="utf-8")
+lines = []
+for line in s.splitlines():
+    if line.startswith("cmdline="):
+        if "androidboot.selinux=" in line:
+            import re
+            line = re.sub(r"androidboot\.selinux=\S+", "androidboot.selinux=permissive", line)
+        else:
+            line = line + " androidboot.selinux=permissive"
+    lines.append(line)
+p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+  echo "=== Updated cmdline (permissive) ==="
+  grep '^cmdline=' header
+fi
+
+if [ ! -f ramdisk.cpio ]; then
+  echo "[FATAL] ramdisk.cpio not found in boot.img!"
+  ls -la
+  exit 1
+fi
+
+echo "===== INSPECTING RAMDISK CPIO ====="
+mkdir -p rd
+(cd rd && cpio -idmu --no-absolute-filenames < ../ramdisk.cpio)
+
+echo "=== All fstab / init files in ramdisk ==="
+find rd -maxdepth 4 \( -name '*fstab*' -o -name '*.rc' \) -ls
+
+python3 - <<'PY'
+from pathlib import Path
+import re
+
+rd = Path("rd")
+fstabs = sorted(rd.rglob("*fstab*"))
+if not fstabs:
+    raise SystemExit("[FATAL] No fstab files found in boot ramdisk!")
+
+patched_any_system = False
+removed_manifest_count = 0
+
+for fp in fstabs:
+    if not fp.is_file():
+        continue
+    orig = fp.read_text(encoding="utf-8", errors="replace")
+    print(f"\n--- ORIGINAL {fp} ---")
+    print(orig)
+    new_lines = []
+    for line in orig.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            new_lines.append(line)
+            continue
+        parts = stripped.split()
+        # Drop any euclid/my_manifest mount so ColorOS 15's /my_manifest in system is used
+        if len(parts) >= 2 and (parts[1] == "/my_manifest" or "my_manifest.img" in parts[0]):
+            print(f"  [DROP my_manifest] {line}")
+            new_lines.append(f"# [COS15-PORT-REMOVED] {line}")
+            removed_manifest_count += 1
+            continue
+        # Convert /system (or /) mount entry from ext4 -> erofs and remove ext4-only mount options
+        if len(parts) >= 5 and parts[1] in ("/system", "/"):
+            dev, mnt, fstype, mnt_opts, fs_mgr = parts[0], parts[1], parts[2], parts[3], parts[4]
+            if fstype == "ext4":
+                fstype = "erofs"
+                # Filter out ext4-only options that EROFS rejects with -EINVAL
+                opts = [o for o in mnt_opts.split(",") if o not in ("barrier=1", "barrier=0", "discard", "data=ordered", "errors=panic", "noauto_da_alloc")]
+                if "ro" not in opts:
+                    opts.insert(0, "ro")
+                mnt_opts = ",".join(opts)
+                # Strip avb/verify from fs_mgr flags so patched system mounts cleanly
+                mgr_opts = [o for o in fs_mgr.split(",") if not o.startswith("avb") and not o.startswith("verify")]
+                fs_mgr = ",".join(mgr_opts)
+                new_line = f"{dev}  {mnt}  {fstype}  {mnt_opts}  {fs_mgr}"
+                print(f"  [PATCH system->erofs] {new_line}")
+                new_lines.append(new_line)
+                patched_any_system = True
+                continue
+        new_lines.append(line)
+
+    updated = "\n".join(new_lines) + "\n"
+    fp.write_text(updated, encoding="utf-8")
+    print(f"--- PATCHED {fp} ---")
+    print(updated)
+
+# Also scan any *.rc in ramdisk for euclid/my_manifest mounts
+for rc in sorted(rd.rglob("*.rc")):
+    if not rc.is_file():
+        continue
+    s = rc.read_text(encoding="utf-8", errors="replace")
+    if "my_manifest" in s:
+        print(f"[INFO] Found my_manifest reference in {rc}:")
+        out_lines = []
+        for l in s.splitlines():
+            if "my_manifest" in l and ("mount" in l or "euclid" in l):
+                print(f"  [COMMENT RC] {l}")
+                out_lines.append("# [COS15-PORT-REMOVED] " + l)
+            else:
+                out_lines.append(l)
+        rc.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+
+if not patched_any_system:
+    print("[WARN] No ext4 /system line found in ramdisk fstab (may be kernel root=PARTUUID direct mount, which auto-probes erofs!)")
+print(f"[INFO] removed_manifest_count={removed_manifest_count}")
+PY
+
+echo "===== REPACKING RAMDISK & BOOT IMAGE ====="
+(cd rd && find . | LC_ALL=C sort | cpio -o -H newc > ../ramdisk.cpio)
+"$MAGISKBOOT" repack boot.img "$BOOT_OUT"
+
+BOOT_SIZE="$(stat -c%s "$BOOT_OUT")"
+MAX_BOOT_SIZE=100663296
+echo "boot-cos15.img size: $BOOT_SIZE bytes (max: $MAX_BOOT_SIZE)"
+if [ "$BOOT_SIZE" -gt "$MAX_BOOT_SIZE" ]; then
+  echo "[FATAL] boot-cos15.img exceeds 96 MiB partition!"
+  exit 1
+fi
+echo "[PASS] boot-cos15.img built cleanly: $BOOT_OUT"

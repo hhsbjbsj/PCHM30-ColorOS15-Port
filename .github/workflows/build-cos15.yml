@@ -1,0 +1,162 @@
+name: Build PCHM30 ColorOS 15 EROFS Port
+
+on:
+  workflow_dispatch:
+    inputs:
+      donor_preset:
+        description: 'Official ColorOS 15 Qualcomm Donor Full OTA'
+        required: true
+        default: 'PJF110_15.0.0.600'
+        type: choice
+        options:
+          - 'PJF110_15.0.0.600'
+          - 'PHB110_15.0.0.800'
+          - 'PHB110_15.0.0.203'
+          - 'custom'
+      custom_donor_url:
+        description: 'Custom Donor Full OTA URL (only when donor_preset=custom)'
+        required: false
+        default: ''
+        type: string
+      selinux_mode:
+        description: 'Boot SELinux mode (use permissive for initial bringup)'
+        required: true
+        default: 'permissive'
+        type: choice
+        options:
+          - 'permissive'
+          - 'enforcing'
+
+permissions:
+  contents: write
+
+jobs:
+  build-cos15:
+    name: Build ColorOS 15 EROFS + Boot for PCHM30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Free runner disk space for 7GB OTA + extraction
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          df -h
+
+      - name: Checkout PCHM30-ColorOS15-Port
+        uses: actions/checkout@v4
+
+      - name: Install build tooling (erofs-utils, aria2, zstd, payload-dumper-go, magiskboot)
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y erofs-utils aria2 zstd cpio unzip file android-sdk-libsparse-utils
+
+          # Install payload-dumper-go
+          PD_URL="$(curl -s https://api.github.com/repos/ssut/payload-dumper-go/releases/latest | grep -oE 'https://[^"]+linux_amd64\.tar\.gz' | head -n 1)"
+          curl -fSL "$PD_URL" -o /tmp/pd.tar.gz
+          tar -xzf /tmp/pd.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/payload-dumper-go /usr/local/bin/payload-dumper-go
+          rm -f /tmp/pd.tar.gz /tmp/payload-dumper-go
+
+          # Install magiskboot (from official topjohnwu/Magisk APK x86_64)
+          MAGISK_URL="$(curl -s https://api.github.com/repos/topjohnwu/Magisk/releases/latest | grep -oE 'https://[^"]+Magisk-v[0-9.]+\.apk' | head -n 1)"
+          curl -fSL "$MAGISK_URL" -o /tmp/magisk.apk
+          unzip -o -j /tmp/magisk.apk lib/x86_64/libmagiskboot.so -d /tmp
+          sudo install -m 0755 /tmp/libmagiskboot.so /usr/local/bin/magiskboot
+          rm -f /tmp/magisk.apk /tmp/libmagiskboot.so
+
+          mkfs.erofs --version
+          payload-dumper-go -h || true
+          magiskboot 2>&1 | head -n 5 || true
+
+      - name: Download PCHM30 base assets (Run8 boot.img + VNDK 30 APEX)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/base_assets
+          gh release download pchm30-assets-v1 \
+            -p boot-run8.img \
+            -p com.android.vndk.v30.apex \
+            -D /tmp/base_assets
+          ls -lh /tmp/base_assets
+
+      - name: Build patched boot-cos15.img (EROFS /system + no euclid my_manifest)
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/cos15_out
+          chmod +x scripts/patch_boot_cos15.sh scripts/build_cos15_erofs.sh
+          ./scripts/patch_boot_cos15.sh \
+            /tmp/base_assets/boot-run8.img \
+            /tmp/cos15_out/boot-cos15.img \
+            "${{ inputs.selinux_mode }}"
+
+      - name: Build single-partition ColorOS 15 EROFS system.img (<= 5.10 GiB)
+        run: |
+          set -Eeuo pipefail
+          case "${{ inputs.donor_preset }}" in
+            PJF110_15.0.0.600)
+              DONOR_URL="https://gauss-componentotacostmanual-cn.allawnfs.com/remove-29f7364ff6816dac88f26b60c93cb387/component-ota/25/02/19/28bbffab4eb24205baea5cbadf1f1314.zip"
+              ;;
+            PHB110_15.0.0.800)
+              DONOR_URL="https://gauss-componentotacostmanual-cn.allawnfs.com/remove-6de1b820a014deff08228c967ffdfca5/component-ota/25/04/23/1a59a4e6ef684e53a6367cca104c0b75.zip"
+              ;;
+            PHB110_15.0.0.203)
+              DONOR_URL="https://gauss-componentotacostmanual-cn.allawnfs.com/remove-0ef9b5a6bb272bc52f82baf09695fdba/component-ota/24/12/09/24a0700ef6d5404ba7a033ecebaf8b72.zip"
+              ;;
+            custom)
+              DONOR_URL="${{ inputs.custom_donor_url }}"
+              ;;
+          esac
+          echo "Using DONOR_URL=$DONOR_URL"
+          sudo env PATH="$PATH" WORK_DIR="/tmp/cos15-work" \
+            ./scripts/build_cos15_erofs.sh \
+              "$DONOR_URL" \
+              "$PWD/pchm30_assets" \
+              /tmp/base_assets/com.android.vndk.v30.apex \
+              /tmp/cos15_out
+          sudo chown -R "$(id -u):$(id -g)" /tmp/cos15_out
+          ls -lh /tmp/cos15_out
+
+      - name: Compress and split system-cos15-erofs.img for GitHub Release (<= 1.8 GiB parts)
+        run: |
+          set -Eeuo pipefail
+          cd /tmp/cos15_out
+          zstd -T0 -3 -f system-cos15-erofs.img -o system-cos15-erofs.img.zst
+          rm -f system-cos15-erofs.img
+          split -b 1800M -d -a 2 system-cos15-erofs.img.zst system-cos15-erofs.img.zst.part
+          rm -f system-cos15-erofs.img.zst
+          sha256sum boot-cos15.img system-cos15-erofs.img.zst.part* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish Release with boot-cos15.img and system-cos15-erofs.img parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          TAG="cos15-${{ inputs.donor_preset }}-run${{ github.run_number }}"
+          {
+            echo "## PCHM30 ColorOS 15 EROFS Port (Build #${{ github.run_number }})"
+            echo "- **Donor**: \`${{ inputs.donor_preset }}\`"
+            echo "- **SELinux mode**: \`${{ inputs.selinux_mode }}\`"
+            echo "- **Target partition**: Stock \`/dev/block/sda7\` (5.10 GiB, NO repartition needed)"
+            echo ""
+            echo "### Build Report"
+            echo '```'
+            cat /tmp/cos15_out/build-report.txt
+            echo '```'
+            echo ""
+            echo "### Reassemble & Flash"
+            echo "1. Reassemble: \`cat system-cos15-erofs.img.zst.part* | zstd -d -o system-cos15-erofs.img\`"
+            echo "2. Boot OrangeFox Recovery, wipe/format Data (after backup), flash \`system-cos15-erofs.img\` to \`system\` and \`boot-cos15.img\` to \`boot\`."
+          } > /tmp/cos15_out/release-notes.md
+          gh release create "$TAG" \
+            /tmp/cos15_out/boot-cos15.img \
+            /tmp/cos15_out/system-cos15-erofs.img.zst.part* \
+            /tmp/cos15_out/SHA256SUMS.txt \
+            /tmp/cos15_out/build-report.txt \
+            /tmp/cos15_out/sizes-before-debloat.txt \
+            /tmp/cos15_out/sizes-after-debloat.txt \
+            --title "PCHM30 ColorOS 15 (${{ inputs.donor_preset }} #${{ github.run_number }})" \
+            --notes-file /tmp/cos15_out/release-notes.md

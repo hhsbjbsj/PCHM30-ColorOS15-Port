@@ -1,0 +1,402 @@
+#!/usr/bin/env bash
+# Build a single-partition EROFS ColorOS 15 system image for OPPO A11x (PCHM30 / SM6125)
+# Fits inside stock /dev/block/sda7 (5,473,566,720 bytes = 5.10 GiB) WITHOUT repartitioning.
+set -Eeuo pipefail
+
+DONOR_URL="${1:?usage: build_cos15_erofs.sh <donor_ota_url> <assets_dir> <vndk_apex> <out_dir>}"
+ASSETS_DIR="$(realpath "${2:?assets_dir}")"
+VNDK_APEX="$(realpath "${3:?vndk_apex}")"
+OUT_DIR="$(realpath -m "${4:?out_dir}")"
+mkdir -p "$OUT_DIR"
+
+MAX_SYSTEM_BYTES=5473566720   # Exact /dev/block/sda7 size on PCHM30 (5,220 MiB)
+SAFE_TARGET_BYTES=5368709120  # 5.00 GiB safety ceiling
+
+WORK="${WORK_DIR:-/tmp/cos15-work}"
+rm -rf "$WORK"
+mkdir -p "$WORK/donor_imgs" "$WORK/extracted" "$WORK/merged"
+
+echo "===== 1. DOWNLOADING DONOR COLOROS 15 FULL OTA ====="
+echo "URL: $DONOR_URL"
+aria2c -x 16 -s 16 -k 1M --file-allocation=none --console-log-level=warn \
+  -d "$WORK" -o donor.zip "$DONOR_URL" \
+  || curl -fSL --retry 3 -o "$WORK/donor.zip" "$DONOR_URL"
+ls -lh "$WORK/donor.zip"
+
+echo "===== 2. EXTRACTING PAYLOAD.BIN (ONLY SYSTEM + OPLUS MY_* PARTITIONS) ====="
+# List partitions inside payload.bin first so we only extract what exists (skip vendor/odm/boot/my_preload!)
+unzip -o -j "$WORK/donor.zip" payload.bin -d "$WORK"
+rm -f "$WORK/donor.zip"
+ls -lh "$WORK/payload.bin"
+
+WANT_PARTS="system,system_ext,product,my_product,my_stock,my_heytap,my_region,my_carrier,my_engineering,my_bigball,my_manifest,my_company"
+AVAILABLE_PARTS="$(payload-dumper-go -l "$WORK/payload.bin" 2>&1 || true)"
+echo "=== Payload partitions list ==="
+echo "$AVAILABLE_PARTS"
+
+EXTRACT_LIST=""
+IFS=',' read -ra CANDIDATES <<< "$WANT_PARTS"
+for p in "${CANDIDATES[@]}"; do
+  if echo "$AVAILABLE_PARTS" | grep -qE "(^|[[:space:]])${p}([[:space:]]|\(|$)"; then
+    EXTRACT_LIST="${EXTRACT_LIST:+${EXTRACT_LIST},}${p}"
+  fi
+done
+echo "Extracting partitions: $EXTRACT_LIST"
+payload-dumper-go -p "$EXTRACT_LIST" -o "$WORK/donor_imgs" "$WORK/payload.bin"
+rm -f "$WORK/payload.bin"
+ls -lh "$WORK/donor_imgs"
+
+echo "===== 3. EXTRACTING EACH PARTITION IMAGE (EROFS / EXT4) ====="
+extract_img() {
+  local img="$1"
+  local dest="$2"
+  mkdir -p "$dest"
+  local ftype
+  ftype="$(file -b "$img" || true)"
+  echo "  Extracting $(basename "$img") [$ftype] -> $dest"
+  if echo "$ftype" | grep -qi "Android sparse"; then
+    simg2img "$img" "${img}.raw"
+    mv -f "${img}.raw" "$img"
+    ftype="$(file -b "$img" || true)"
+  fi
+  mkdir -p "$WORK/mnt_tmp"
+  if echo "$ftype" | grep -qi "EROFS"; then
+    if mount -t erofs -o ro,loop "$img" "$WORK/mnt_tmp" 2>/dev/null; then
+      cp -a "$WORK/mnt_tmp/." "$dest/"
+      umount "$WORK/mnt_tmp"
+    else
+      echo "  [INFO] loop mount unavailable, falling back to fsck.erofs --extract"
+      fsck.erofs --extract="$dest" "$img" >/dev/null
+    fi
+  else
+    mount -o ro,loop "$img" "$WORK/mnt_tmp"
+    cp -a "$WORK/mnt_tmp/." "$dest/"
+    umount "$WORK/mnt_tmp"
+  fi
+}
+
+# Extract system first directly into merged/
+extract_img "$WORK/donor_imgs/system.img" "$WORK/merged"
+rm -f "$WORK/donor_imgs/system.img"
+
+# Extract remaining partitions into extracted/<name>
+for img in "$WORK/donor_imgs"/*.img; do
+  [ -f "$img" ] || continue
+  name="$(basename "$img" .img)"
+  extract_img "$img" "$WORK/extracted/$name"
+  rm -f "$img"
+done
+
+echo "=== Pre-debloat extracted sizes ==="
+du -sh "$WORK/merged" "$WORK/extracted"/* | tee "$OUT_DIR/sizes-before-debloat.txt"
+
+echo "===== 4. MERGING PARTITIONS INTO SINGLE SAR ROOT ====="
+# Inspect how donor system.img lays out /product and /system_ext
+ls -la "$WORK/merged" | head -n 45
+
+for name in system_ext product my_product my_stock my_heytap my_region my_carrier my_engineering my_bigball my_manifest my_company; do
+  src="$WORK/extracted/$name"
+  [ -d "$src" ] || continue
+  target="$WORK/merged/$name"
+  # If donor system has symlink (e.g. /product -> /system/product), resolve and merge into real dir
+  if [ -L "$target" ]; then
+    link_dest="$(readlink "$target")"
+    link_dest="${link_dest#/}"
+    real_target="$WORK/merged/$link_dest"
+    mkdir -p "$real_target"
+    cp -a "$src/." "$real_target/"
+    echo "  Merged $name -> $real_target (via symlink /$name -> /$link_dest)"
+  else
+    mkdir -p "$target"
+    cp -a "$src/." "$target/"
+    echo "  Merged $name -> $target"
+  fi
+  rm -rf "$src"
+done
+
+# Ensure mountpoint stubs exist for PCHM30 frozen partitions
+mkdir -p "$WORK/merged/vendor" "$WORK/merged/odm" "$WORK/merged/my_preload" "$WORK/merged/my_company"
+
+echo "===== 5. DEBLOATING FOR PCHM30 5.10 GiB SYSTEM PARTITION ====="
+# Remove removable preinstalled third-party bloat (del-app) and auto-installers
+find "$WORK/merged" -maxdepth 4 -type d -name "del-app" -print -exec rm -rf {} + 2>/dev/null || true
+find "$WORK/merged" -maxdepth 4 -type d -name "preload" -print -exec rm -rf {} + 2>/dev/null || true
+rm -rf "$WORK/merged"/product/etc/auto-install* "$WORK/merged"/system/product/etc/auto-install* 2>/dev/null || true
+rm -rf "$WORK/merged"/verity_key "$WORK/merged"/system/verity_key "$WORK/merged"/product/verity_key 2>/dev/null || true
+rm -rf "$WORK/merged"/recovery-from-boot.p "$WORK/merged"/system/recovery-from-boot.p "$WORK/merged"/product/recovery-from-boot.p 2>/dev/null || true
+
+# Remove heavy flagship-only / unbootable configs (per toraidl/coloros_port COS15)
+rm -rf "$WORK/merged"/my_product/etc/extension/sys_game_manager_config.json
+rm -rf "$WORK/merged"/my_product/etc/extension/sys_graphic_enhancement_config.json
+rm -rf "$WORK/merged"/my_product/etc/fusionlight_profile/*
+
+# Remove huge offline AI/LLM models (>80MB) & demo media that SD665 cannot run
+find "$WORK/merged" -type f -size +80M \( -name '*.bin' -o -name '*.gguf' -o -name '*.onnx' -o -name '*.mnn' -o -name '*.tflite' -o -name '*.mp4' \) -print -delete 2>/dev/null || true
+
+# Remove heavy optional preinstalled consumer apps (keep core ColorOS UI/Settings/SystemUI/Launcher/Phone/SMS/Gallery/Camera/FileManager/Clock/Calculator/Weather/Notes)
+for pat in "*HeyTapBrowser*" "*OplusBrowser*" "*NearMeBrowser*" "*KeKeMarket*" "*HeyTapMarket*" \
+           "*GameCenter*" "*GameSpace*" "*OplusGames*" "*Video*" "*KeKePay*" "*Wallet*" "*FinShell*" \
+           "*Breeno*" "*SpeechAssist*" "*GlobalSearch*" "*OplusStore*" "*HeyTapCloud*" \
+           "*Sogou*" "*Baidu*" "*Taobao*" "*Douyin*" "*Weibo*" "*Meituan*" "*Pinduoduo*" "*Ximalaya*" \
+           "*HeartRateDetect*" "*ChildrenSpace*" "*SmartDrive*" "*CarLink*" "*OShare*"; do
+  find "$WORK/merged"/my_stock/app "$WORK/merged"/my_stock/priv-app \
+       "$WORK/merged"/my_heytap/app "$WORK/merged"/my_heytap/priv-app \
+       "$WORK/merged"/my_bigball/app "$WORK/merged"/my_bigball/priv-app \
+       -maxdepth 2 -type d -iname "$pat" -print -exec rm -rf {} + 2>/dev/null || true
+done
+
+echo "===== 6. INJECTING PCHM30 COMPATIBILITY LAYER (VNDK 30 + SELINUX + VINTF + BRIDGES) ====="
+SYS_DIR="$WORK/merged/system"
+if [ -L "$WORK/merged/system_ext" ]; then
+  SYSEXT_DIR="$WORK/merged/$(readlink "$WORK/merged/system_ext" | sed 's|^/||')"
+else
+  SYSEXT_DIR="$WORK/merged/system_ext"
+fi
+mkdir -p "$SYSEXT_DIR/apex" "$SYSEXT_DIR/etc/init" "$SYSEXT_DIR/bin/hw" "$SYSEXT_DIR/etc/pchm30" \
+         "$SYS_DIR/etc/init" "$SYS_DIR/etc/selinux/mapping" "$SYS_DIR/etc/vintf"
+
+# 6.1 VNDK 30 APEX (critical for Android 11 frozen vendor!)
+cp -f "$VNDK_APEX" "$SYSEXT_DIR/apex/com.android.vndk.v30.apex"
+chmod 0644 "$SYSEXT_DIR/apex/com.android.vndk.v30.apex"
+
+# 6.2 SELinux 30.0 mapping (only add if donor lacks it)
+for cil in 30.0.cil 30.0.compat.cil; do
+  if [ ! -f "$SYS_DIR/etc/selinux/mapping/$cil" ]; then
+    echo "  Injecting missing SELinux mapping: $cil"
+    cp -f "$ASSETS_DIR/selinux/$cil" "$SYS_DIR/etc/selinux/mapping/$cil"
+    chmod 0644 "$SYS_DIR/etc/selinux/mapping/$cil"
+  else
+    echo "  Donor already ships $cil (preserving donor mapping)"
+  fi
+done
+
+# 6.3 VINTF compatibility_matrix.device.xml (merge PCHM30 vendor HAL declarations safely)
+python3 - "$SYS_DIR/etc/vintf/compatibility_matrix.device.xml" "$ASSETS_DIR/vintf/compatibility_matrix.device.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+from pathlib import Path
+
+donor_path = Path(sys.argv[1])
+pchm_path = Path(sys.argv[2])
+
+if not donor_path.exists():
+    donor_path.write_bytes(pchm_path.read_bytes())
+    print("  Installed PCHM30 compatibility_matrix.device.xml directly")
+else:
+    d_tree = ET.parse(donor_path)
+    p_tree = ET.parse(pchm_path)
+    d_root = d_tree.getroot()
+    p_root = p_tree.getroot()
+    existing = set()
+    for hal in d_root.findall("hal"):
+        name_el = hal.find("name")
+        if name_el is not None and name_el.text:
+            existing.add(name_el.text.strip())
+    added = 0
+    for hal in p_root.findall("hal"):
+        name_el = hal.find("name")
+        if name_el is not None and name_el.text and name_el.text.strip() not in existing:
+            d_root.append(hal)
+            existing.add(name_el.text.strip())
+            added += 1
+    d_tree.write(donor_path, encoding="utf-8", xml_declaration=True)
+    print(f"  Merged {added} PCHM30 HAL entries into donor compatibility_matrix.device.xml")
+PY
+
+# 6.4 PCHM30 init scripts, bridges, audio XMLs
+cp -f "$ASSETS_DIR/init_sys/"*.rc "$SYS_DIR/etc/init/"
+cp -f "$ASSETS_DIR/init_sysext/"*.rc "$SYSEXT_DIR/etc/init/"
+cp -f "$ASSETS_DIR/bin_hw/"* "$SYSEXT_DIR/bin/hw/"
+cp -f "$ASSETS_DIR/etc_pchm30/"* "$SYSEXT_DIR/etc/pchm30/"
+chmod 0644 "$SYS_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/pchm30/"*
+chmod 0755 "$SYSEXT_DIR/bin/hw/"pchm30-*
+
+echo "===== 7. APPLYING COLOROS 15 BUILD.PROP & MY_PRODUCT PATCHES ====="
+python3 - "$WORK/merged" <<'PY'
+from pathlib import Path
+import re, sys
+
+root = Path(sys.argv[1])
+sys_prop = root / "system/build.prop"
+my_prod_prop = root / "my_product/build.prop"
+my_mani_prop = root / "my_manifest/build.prop"
+
+remove_prefixes = (
+    "ro.oplus.resolution",
+    "ro.oplus.display.wm_size_resolution_switch.support",
+    "ro.density.screenzoom",
+    "ro.oplus.density.qhd_default",
+    "ro.oplus.density.fhd_default",
+    "ro.oplus.key.actionbutton",
+    "ro.oplus.audio.",
+    "ro.oplus.haptic",
+    "ro.config.fold_disp",
+    "persist.oplus.display.fold.support",
+    "persist.oplus.software.alertslider.location",
+    "persist.oplus.software.audio.right_volume_key",
+    "persist.sys.oplus.wlan.atpc.qcom_use_iw",
+    "ro.dalvik.vm.enable_uffd_gc",
+    "ro.bpf.kver_override",
+    "persist.sys.fuse.passthrough.enable",
+    "ro.sf.lcd_density",
+    "ro.adb.secure",
+    "ro.debuggable",
+)
+
+def patch_prop_file(path: Path, overrides: dict[str, str], strip_list: tuple[str, ...]):
+    if not path.exists():
+        return
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    out = []
+    seen = set()
+    for line in lines:
+        s = line.strip()
+        if s and not s.startswith("#") and "=" in s:
+            k = s.split("=", 1)[0].strip()
+            if any(k == p or k.startswith(p) for p in strip_list) and k not in overrides:
+                continue
+            if k in overrides:
+                if k not in seen:
+                    out.append(f"{k}={overrides[k]}")
+                    seen.add(k)
+                continue
+        out.append(line)
+    for k, v in overrides.items():
+        if k not in seen:
+            out.append(f"{k}={v}")
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+# Global strip across all build.prop files
+for bp in root.rglob("build.prop"):
+    patch_prop_file(
+        bp,
+        overrides={
+            "ro.oplus.radio.global_regionlock.enabled": "false",
+            "persist.sys.radio.global_regionlock.allcheck": "false",
+            "ro.oplus.radio.checkservice": "false",
+        },
+        strip_list=remove_prefixes,
+    )
+
+# System core PCHM30 bringup properties
+patch_prop_file(
+    sys_prop,
+    overrides={
+        "ro.bpf.kver_override": "5.10.239",
+        "ro.dalvik.vm.enable_uffd_gc": "false",
+        "persist.sys.fuse.passthrough.enable": "true",
+        "ro.sf.lcd_density": "320",
+        "ro.debuggable": "1",
+        "ro.adb.secure": "0",
+        "persist.adb.notify": "0",
+        "persist.sys.usb.config": "mtp,adb",
+        "persist.sys.disable_rescue": "true",
+        "persist.sys.oplus.anim_level": "1",
+        "ro.control_privapp_permissions": "log",
+    },
+    strip_list=(),
+)
+
+# my_product PCHM30 display & animation tuning
+patch_prop_file(
+    my_prod_prop,
+    overrides={
+        "ro.sf.lcd_density": "320",
+        "persist.sys.oplus.anim_level": "1",
+    },
+    strip_list=(),
+)
+
+# my_manifest identity (keep ColorOS 15 oplusrom/nv_id/my_* metadata, set PCHM30 market name)
+patch_prop_file(
+    my_mani_prop,
+    overrides={
+        "ro.oppo.market.name": "OPPO A11x",
+        "ro.vendor.oplus.market.name": "OPPO A11x",
+        "ro.product.model": "PCHM30",
+        "ro.product.device": "PCHM30",
+    },
+    strip_list=(),
+)
+
+print("  [PASS] build.prop patching complete")
+PY
+
+# Remove donor-specific display/device overlay APKs that hardcode 1264x2780/1440p cutouts
+if [ -d "$WORK/merged/my_product/overlay" ]; then
+  echo "=== Checking my_product/overlay APKs ==="
+  ls -la "$WORK/merged/my_product/overlay"
+  # Remove donor display cutout overlays (keep generic oplus theme/system overlays)
+  find "$WORK/merged/my_product/overlay" -maxdepth 2 -iname '*cutout*' -o -iname '*display*round*' -print -delete 2>/dev/null || true
+fi
+
+echo "=== Post-debloat merged tree size (uncompressed) ==="
+du -sh "$WORK/merged" "$WORK/merged"/* 2>/dev/null | sort -hr | head -n 20 | tee "$OUT_DIR/sizes-after-debloat.txt"
+
+echo "===== 8. BUILDING MERGED SELINUX FILE_CONTEXTS & PACKING EROFS ====="
+FC_MERGED="$WORK/merged_file_contexts"
+: > "$FC_MERGED"
+for fc in \
+  "$SYS_DIR/etc/selinux/plat_file_contexts" \
+  "$SYSEXT_DIR/etc/selinux/system_ext_file_contexts" \
+  "$WORK/merged/product/etc/selinux/product_file_contexts" \
+  "$WORK/merged/system/product/etc/selinux/product_file_contexts"; do
+  if [ -f "$fc" ]; then
+    echo "  Adding file_contexts: $fc"
+    cat "$fc" >> "$FC_MERGED"
+    echo "" >> "$FC_MERGED"
+  fi
+done
+# Add any my_* file_contexts
+while IFS= read -r -d '' mfc; do
+  echo "  Adding my_* file_contexts: $mfc"
+  cat "$mfc" >> "$FC_MERGED"
+  echo "" >> "$FC_MERGED"
+done < <(find "$WORK/merged"/my_* -name '*file_contexts*' -type f -print0 2>/dev/null || true)
+
+# Add PCHM30 custom file contexts
+cat >> "$FC_MERGED" <<'EOF_FC'
+/system_ext/bin/hw/pchm30-fingerprint-bridge   u:object_r:hal_fingerprint_default_exec:s0
+/system_ext/bin/hw/pchm30-qcril-audio-bridge   u:object_r:system_file:s0
+/system_ext/etc/pchm30(/.*)?                   u:object_r:system_file:s0
+/system_ext/apex/com\.android\.vndk\.v30\.apex u:object_r:system_file:s0
+/my_product(/.*)?                              u:object_r:system_file:s0
+/my_stock(/.*)?                                u:object_r:system_file:s0
+/my_heytap(/.*)?                               u:object_r:system_file:s0
+/my_region(/.*)?                               u:object_r:system_file:s0
+/my_carrier(/.*)?                              u:object_r:system_file:s0
+/my_engineering(/.*)?                          u:object_r:system_file:s0
+/my_bigball(/.*)?                              u:object_r:system_file:s0
+/my_manifest(/.*)?                             u:object_r:system_file:s0
+/my_company(/.*)?                              u:object_r:system_file:s0
+/my_preload(/.*)?                              u:object_r:system_file:s0
+EOF_FC
+
+SYS_IMG="$OUT_DIR/system-cos15-erofs.img"
+mkfs.erofs \
+  -zlz4hc,9 \
+  -T 1230768000 \
+  --mount-point=/ \
+  --file-contexts="$FC_MERGED" \
+  "$SYS_IMG" "$WORK/merged"
+
+echo "===== 9. VERIFYING EROFS INTEGRITY & SIZE BUDGET ====="
+fsck.erofs "$SYS_IMG"
+IMG_BYTES="$(stat -c%s "$SYS_IMG")"
+IMG_MIB=$((IMG_BYTES / 1024 / 1024))
+echo "system-cos15-erofs.img: ${IMG_BYTES} bytes (${IMG_MIB} MiB) | sda7 max: ${MAX_SYSTEM_BYTES} bytes (5220 MiB)"
+
+if [ "$IMG_BYTES" -gt "$MAX_SYSTEM_BYTES" ]; then
+  echo "[FATAL] system-cos15-erofs.img (${IMG_MIB} MiB) exceeds PCHM30 sda7 partition (5220 MiB)!"
+  exit 1
+fi
+
+{
+  echo "donor_url=$DONOR_URL"
+  echo "system_erofs_bytes=$IMG_BYTES"
+  echo "system_erofs_mib=$IMG_MIB"
+  echo "pchm30_sda7_max_bytes=$MAX_SYSTEM_BYTES"
+  echo "headroom_mib=$(( (MAX_SYSTEM_BYTES - IMG_BYTES) / 1024 / 1024 ))"
+  echo "erofs_fsck=PASS"
+} | tee "$OUT_DIR/build-report.txt"
+
+echo "[PASS] system-cos15-erofs.img verified and fits cleanly inside PCHM30 sda7!"

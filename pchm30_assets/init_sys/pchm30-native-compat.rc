@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+# Disable only the optional bootreceiver trace instance on the actual old kernel.
+on late-fs && property:ro.kernel.version=4.14
+    setprop bootreceiver.enable 0

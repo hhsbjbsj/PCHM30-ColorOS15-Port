@@ -1,0 +1,23 @@
+service pchm30-qcril-audio-bridge /system_ext/bin/hw/pchm30-qcril-audio-bridge
+    class main
+    user radio
+    group radio audio
+    restart_period 5
+
+on init
+    stop vendor.atfwd
+
+on property:init.svc.vendor.atfwd=running
+    stop vendor.atfwd
+
+# Stage before early_hal starts. Keep the source partition read-only and give
+# the runtime copies a label that both audioserver and the vendor HAL may read.
+on post-fs
+    mkdir /mnt/pchm30-audio 0700 root root
+    copy /system_ext/etc/pchm30/audio_policy_configuration.xml /mnt/pchm30-audio/audio_policy_configuration.xml
+    copy /system_ext/etc/pchm30/mixer_paths.xml /mnt/pchm30-audio/mixer_paths.xml
+    restorecon /mnt/pchm30-audio/audio_policy_configuration.xml /mnt/pchm30-audio/mixer_paths.xml
+    chmod 0444 /mnt/pchm30-audio/audio_policy_configuration.xml
+    chmod 0444 /mnt/pchm30-audio/mixer_paths.xml
+    mount none /mnt/pchm30-audio/audio_policy_configuration.xml /vendor/etc/audio_policy_configuration.xml bind
+    mount none /mnt/pchm30-audio/mixer_paths.xml /odm/etc/mixer_paths.xml bind
