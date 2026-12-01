@@ -454,6 +454,7 @@ remove_prefixes = (
     "ro.adb.secure",
     "ro.secure",
     "ro.debuggable",
+    "ro.control_privapp_permissions",
 )
 
 def patch_prop_file(path: Path, overrides: dict[str, str], strip_list: tuple[str, ...]):
@@ -538,7 +539,10 @@ patch_prop_file(
 )
 
 # Because /my_* live inside the single SAR root (not separate mountpoints), init does not
-# auto-load /my_*/build.prop. Merge all safe ColorOS 15 properties into /product/etc/build.prop!
+# auto-load /my_*/build.prop. Merge ONLY allowlisted safe ColorOS 15 properties into
+# /product/etc/build.prop — NEVER merge PJF110 hardware/vendor/API-level props like
+# ro.vendor.api_level=34 or ro.product.first_api_level=34 (which cause Android 15 ueventd
+# to skip legacy /vendor/ueventd.rc and leave /dev/kgsl-3d0, /dev/ion, /dev/qseecom 0600!).
 prod_prop = None
 for cand in (
     root / "system/product/etc/build.prop",
@@ -551,28 +555,30 @@ for cand in (
         break
 assert prod_prop is not None, "[FATAL] Could not find product build.prop to merge /my_* properties!"
 
+allow_merge_prefixes = (
+    "ro.oplus.",
+    "ro.oppo.",
+    "ro.rom.",
+    "ro.build.version.oplusrom",
+    "ro.build.oplus_nv_id",
+    "ro.display.brightness.",
+    "persist.sys.oplus.",
+)
+
 skip_merge_prefixes = (
-    "ro.product.vendor.",
-    "ro.vendor.build.",
-    "ro.odm.",
-    "ro.bootimage.",
-    "ro.build.fingerprint",
-    "ro.build.product",
-    "ro.build.display.id=",
-    "ro.product.model",
-    "ro.product.device",
-    "ro.product.name",
-    "ro.product.board",
     "ro.oplus.display.screenhole",
-    "ro.display.underscreen.lightsensor",
     "ro.oplus.lcd.display.screen.underlightsensor",
-    "persist.oplus.display.vrr",
-    "vendor.display.svi",
-    "ro.vendor.display.svi",
+    "ro.oplus.fusionlight",
+    "ro.oplus.resolution",
+    "ro.oplus.density.",
+    "ro.oplus.key.actionbutton",
+    "ro.oplus.audio.",
+    "ro.oplus.haptic",
     "ro.oplus.radio.dual_nr",
     "ro.oplus.radio.auto_nr",
     "ro.oplus.radio.sub_slot_support_sa",
     "persist.sys.oplus.radio.default_sa",
+    "ro.oplus.display.wm_size_resolution_switch",
 )
 
 if prod_prop.exists():
@@ -596,9 +602,9 @@ if prod_prop.exists():
             k, v = k.strip(), v.strip()
             if not k or k in existing_keys:
                 continue
-            if any(k == p or k.startswith(p) for p in skip_merge_prefixes):
+            if not any(k == p or k.startswith(p) for p in allow_merge_prefixes):
                 continue
-            if k == "ro.build.display.id":
+            if any(k == p or k.startswith(p) for p in skip_merge_prefixes):
                 continue
             merged_kv[k] = v
 
@@ -611,14 +617,20 @@ if prod_prop.exists():
     merged_kv["ro.vendor.oplus.market.name"] = "OPPO A11x"
     merged_kv["ro.oplus.radio.lte_rsrp_thresholds"] = "-126,-121,-114,-105,-44"
     merged_kv["ro.display.brightness.brightness.mode"] = "1"
+    merged_kv["ro.sf.lcd_density"] = "280"
+
+    # Hard safety gate: NEVER allow vendor/first API level overrides into product build.prop
+    forbidden = ("ro.vendor.api_level", "ro.product.first_api_level", "ro.vendor.gpu.available_frequencies", "ro.vendor.dynamic.single.sim")
+    for fk in forbidden:
+        assert fk not in merged_kv, f"[FATAL] Forbidden donor property leaked into merged_kv: {fk}"
 
     prod_lines.append("")
-    prod_lines.append("# === [PCHM30-COS15] Merged /my_*/build.prop properties ===")
+    prod_lines.append("# === [PCHM30-COS15] Allowlisted /my_*/build.prop properties ===")
     for k, v in merged_kv.items():
         prod_lines.append(f"{k}={v}")
     prod_prop.write_text("\n".join(prod_lines) + "\n", encoding="utf-8")
     assert len(merged_kv) >= 20, f"[FATAL] Expected >=20 merged /my_* props, got {len(merged_kv)}"
-    print(f"  [PASS] Merged {len(merged_kv)} /my_* properties into {prod_prop.relative_to(root)}")
+    print(f"  [PASS] Merged {len(merged_kv)} allowlisted /my_* properties into {prod_prop.relative_to(root)}")
 
 print("  [PASS] build.prop patching complete")
 PY
