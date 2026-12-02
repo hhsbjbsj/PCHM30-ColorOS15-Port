@@ -133,15 +133,17 @@ rm -rf "$WORK/merged"/my_product/etc/fusionlight_profile/*
 # Remove huge offline AI/LLM models (>80MB) & demo media that SD665 cannot run
 find "$WORK/merged" -type f -size +80M \( -name '*.bin' -o -name '*.gguf' -o -name '*.onnx' -o -name '*.mnn' -o -name '*.tflite' -o -name '*.mp4' \) -print -delete 2>/dev/null || true
 
-# Remove heavy optional preinstalled consumer apps (keep core ColorOS UI/Settings/SystemUI/Launcher/Browser/Phone/SMS/Gallery/Camera/FileManager/Clock/Calculator/Weather/Notes)
+# Remove heavy optional preinstalled consumer apps & SD7+Gen3/OLED/IR-only modules (keep core ColorOS UI/Settings/SystemUI/Launcher/Browser/Phone/SMS/Gallery/FileManager/Clock/Calculator/Weather/Notes)
 for pat in "*KeKeMarket*" "*HeyTapMarket*" \
            "*GameCenter*" "*GameSpace*" "*OplusGames*" "*Video*" "*KeKePay*" "*Wallet*" "*FinShell*" \
            "*Breeno*" "*SpeechAssist*" "*GlobalSearch*" "*OplusStore*" "*HeyTapCloud*" \
            "*Sogou*" "*Baidu*" "*Taobao*" "*Douyin*" "*Weibo*" "*Meituan*" "*Pinduoduo*" "*Ximalaya*" \
-           "*HeartRateDetect*" "*ChildrenSpace*" "*SmartDrive*" "*CarLink*" "*OShare*"; do
+           "*HeartRateDetect*" "*ChildrenSpace*" "*SmartDrive*" "*CarLink*" "*OShare*" \
+           "AIUnit" "Instant" "Portrait" "LinktoWindows" "AIMemory" "AONService" "Aod" "RemoteControl" "OCar"; do
   find "$WORK/merged"/my_stock/app "$WORK/merged"/my_stock/priv-app \
        "$WORK/merged"/my_heytap/app "$WORK/merged"/my_heytap/priv-app \
        "$WORK/merged"/my_bigball/app "$WORK/merged"/my_bigball/priv-app \
+       "$WORK/merged"/my_product/app "$WORK/merged"/my_product/priv-app \
        -maxdepth 2 -type d -iname "$pat" -print -exec rm -rf {} + 2>/dev/null || true
 done
 
@@ -335,17 +337,169 @@ if [ -f "$WORK/merged/my_product/etc/permissions/com.oppo.features_allnet_androi
   echo "  [PASS] Stripped oppo.hardware.fingerprint.optical.support (rear capacitive fingerprint active)"
 fi
 
-# Replace PJF110 OplusCamera (requires PJF110 odm CameraConfigure jar) with verified GrapheneOS Camera2 app
+# Replace PJF110 OplusCamera (requires PJF110 odm CameraConfigure jar) with verified BSG Google Camera (MGC 8.9 snap)
 rm -rf "$WORK/merged/my_product/app/OplusCamera" 2>/dev/null || true
-if [ -f "$ASSETS_DIR/app/GrapheneCamera/GrapheneCamera.apk" ]; then
-  PROD_APP_DIR="$WORK/merged/product/app"
-  [ -L "$WORK/merged/product" ] && PROD_APP_DIR="$WORK/merged/$(readlink "$WORK/merged/product" | sed 's|^/||')/app"
-  mkdir -p "$PROD_APP_DIR/GrapheneCamera"
-  cp -f "$ASSETS_DIR/app/GrapheneCamera/GrapheneCamera.apk" "$PROD_APP_DIR/GrapheneCamera/GrapheneCamera.apk"
-  chmod 0755 "$PROD_APP_DIR/GrapheneCamera"
-  chmod 0644 "$PROD_APP_DIR/GrapheneCamera/GrapheneCamera.apk"
-  echo "  [PASS] Installed GrapheneCamera.apk (replaced crashing PJF110 OplusCamera)"
+PROD_APP_DIR="$WORK/merged/product/app"
+[ -L "$WORK/merged/product" ] && PROD_APP_DIR="$WORK/merged/$(readlink "$WORK/merged/product" | sed 's|^/||')/app"
+rm -rf "$PROD_APP_DIR/GrapheneCamera" "$PROD_APP_DIR/GoogleCamera" 2>/dev/null || true
+
+GCAM_URL="https://1-dontsharethislink.celsoazevedo.com/file/filesc/MGC_8.9.097_A11_V25_snap.apk"
+GCAM_SHA256="c511f588e5aeee5aa7fa1628dc8df9fd2d9840a351112dd9a93946f9863db1f5"
+GCAM_DL="$WORK/GoogleCamera.apk"
+echo "=== Downloading verified BSG GCam (MGC_8.9.097_A11_V25_snap.apk) ==="
+curl -fSL --retry 5 --retry-delay 3 \
+  -H "Referer: https://www.celsoazevedo.com/" \
+  -H "User-Agent: Mozilla/5.0" \
+  -o "$GCAM_DL" "$GCAM_URL"
+ACTUAL_GCAM_SHA="$(sha256sum "$GCAM_DL" | awk '{print $1}')"
+echo "  GCam SHA256: $ACTUAL_GCAM_SHA"
+if [ "$ACTUAL_GCAM_SHA" != "$GCAM_SHA256" ]; then
+  echo "[FATAL] GCam SHA256 mismatch! expected=$GCAM_SHA256 actual=$ACTUAL_GCAM_SHA"
+  exit 1
 fi
+mkdir -p "$PROD_APP_DIR/GoogleCamera/lib/arm64"
+cp -f "$GCAM_DL" "$PROD_APP_DIR/GoogleCamera/GoogleCamera.apk"
+rm -f "$GCAM_DL"
+# Extract compressed arm64-v8a native libs for system app PackageManager loading
+python3 - "$PROD_APP_DIR/GoogleCamera/GoogleCamera.apk" "$PROD_APP_DIR/GoogleCamera/lib/arm64" <<'PY'
+import sys, zipfile
+from pathlib import Path
+apk, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+cnt = 0
+with zipfile.ZipFile(apk, "r") as zf:
+    for info in zf.infolist():
+        if info.filename.startswith("lib/arm64-v8a/") and info.filename.endswith(".so"):
+            dst = out_dir / Path(info.filename).name
+            dst.write_bytes(zf.read(info.filename))
+            dst.chmod(0o644)
+            cnt += 1
+assert cnt >= 10, f"Expected >=10 arm64 native libs in GCam APK, got {cnt}"
+print(f"  [PASS] Extracted {cnt} arm64 native libs for preinstalled GoogleCamera")
+PY
+chmod 0755 "$PROD_APP_DIR/GoogleCamera" "$PROD_APP_DIR/GoogleCamera/lib" "$PROD_APP_DIR/GoogleCamera/lib/arm64"
+chmod 0644 "$PROD_APP_DIR/GoogleCamera/GoogleCamera.apk"
+echo "  [PASS] Preinstalled BSG GoogleCamera (org.codeaurora.snapcam)"
+
+# 6.4b Patch /system/bin/surfaceflinger: disable unsupported QTI 3.x HWC opcodes (0x08000000..0x08040000)
+# Frozen Android 11 composer@2.4 rejects 0x08000000 (BadParameter -> NotValidated -> video black line / fullscreen black freeze).
+echo "=== Patching /system/bin/surfaceflinger (disable QTI 3.x 0x080x0000 HWC commands) ==="
+python3 - "$SYS_DIR/bin/surfaceflinger" <<'PY'
+import struct, sys
+from pathlib import Path
+
+sf_path = Path(sys.argv[1])
+buf = bytearray(sf_path.read_bytes())
+PACIASP = 0xD503233F
+RET = struct.pack("<I", 0xD65F03C0)
+target_opcodes = {0x800, 0x801, 0x803, 0x804}
+patched_entries = set()
+
+for off in range(0x100000, len(buf) - 4, 4):
+    w = struct.unpack_from("<I", buf, off)[0]
+    # movz w1, #imm16, lsl #16 -> 0x52a00001 | (imm16 << 5)
+    if (w & 0xFFE0001F) == 0x52A00001:
+        imm16 = (w >> 5) & 0xFFFF
+        if imm16 in target_opcodes:
+            # Walk back up to 36 bytes to find function entry paciasp (d503233f)
+            entry = None
+            for back in range(4, 40, 4):
+                if struct.unpack_from("<I", buf, off - back)[0] == PACIASP:
+                    entry = off - back
+                    break
+            assert entry is not None, f"[FATAL] Could not find paciasp prologue before 0x{off:x} (opcode 0x{imm16<<16:08x})"
+            if entry not in patched_entries:
+                buf[entry:entry + 4] = RET
+                patched_entries.add(entry)
+                print(f"  [PASS] Patched surfaceflinger QTI opcode 0x{imm16<<16:08x} writer @ 0x{entry:x} -> ret")
+
+assert len(patched_entries) >= 4, f"[FATAL] Expected >=4 QTI 0x080x0000 writers in surfaceflinger, patched {len(patched_entries)}"
+sf_path.write_bytes(buf)
+sf_path.chmod(0o755)
+PY
+
+# 6.4c Patch /system/framework/oplus-services.jar: fix charging status display when AIDL ICharger is absent
+# Without AIDL ICharger, OplusBatteryServiceFeature.getPsyBatteryNotify() returns -1 (0xFFFFFFFF), which triggers
+# fault bitmask (0x202) in SystemUI OplusAddBatteryStatus and forces mCharging=false! Patch fallback -1 -> 0.
+echo "=== Patching /system/framework/oplus-services.jar (charging notifycode -1 -> 0) ==="
+python3 - "$SYS_DIR/framework/oplus-services.jar" <<'PY'
+import hashlib, struct, sys, zipfile, zlib
+from pathlib import Path
+
+jar_path = Path(sys.argv[1])
+tmp_jar = jar_path.with_suffix(".jar.tmp")
+
+def patch_dex(dex_bytes: bytes) -> tuple[bytes, int]:
+    buf = bytearray(dex_bytes)
+    str_ids_size, str_ids_off = struct.unpack_from("<II", buf, 56)
+    type_ids_size, type_ids_off = struct.unpack_from("<II", buf, 64)
+    method_ids_size, method_ids_off = struct.unpack_from("<II", buf, 88)
+    class_defs_size, class_defs_off = struct.unpack_from("<II", buf, 96)
+    def uleb(pos):
+        res, shift = 0, 0
+        while True:
+            b = buf[pos]; pos += 1
+            res |= (b & 0x7F) << shift
+            if not (b & 0x80): break
+            shift += 7
+        return res, pos
+    def get_str(idx):
+        soff = struct.unpack_from("<I", buf, str_ids_off + idx * 4)[0]
+        _, p = uleb(soff)
+        return bytes(buf[p:buf.find(b"\x00", p)]).decode("utf-8", "replace")
+    def get_type(idx): return get_str(struct.unpack_from("<I", buf, type_ids_off + idx * 4)[0])
+    def get_method(idx):
+        _, _, nm = struct.unpack_from("<HHI", buf, method_ids_off + idx * 8)
+        return get_str(nm)
+
+    patched = 0
+    for ci in range(class_defs_size):
+        c_idx, _, _, _, _, _, cdata_off, _ = struct.unpack_from("<IIIIIIII", buf, class_defs_off + ci * 32)
+        if get_type(c_idx) != "Lcom/android/server/OplusBatteryServiceFeature;" or not cdata_off:
+            continue
+        pos = cdata_off
+        sf_cnt, pos = uleb(pos); if_cnt, pos = uleb(pos); dm_cnt, pos = uleb(pos); vm_cnt, pos = uleb(pos)
+        for _ in range(sf_cnt + if_cnt): _, pos = uleb(pos); _, pos = uleb(pos)
+        for cnt in (dm_cnt, vm_cnt):
+            mid = 0
+            for _ in range(cnt):
+                diff, pos = uleb(pos); mid += diff
+                _, pos = uleb(pos); code_off, pos = uleb(pos)
+                mname = get_method(mid)
+                if mname in ("getPsyBatteryNotify", "getPsyOtgOnline") and code_off:
+                    insns_size = struct.unpack_from("<I", buf, code_off + 12)[0]
+                    insns_off = code_off + 16
+                    region = buf[insns_off:insns_off + insns_size * 2]
+                    idx = region.find(bytes.fromhex("12f00f00"))
+                    if idx != -1:
+                        buf[insns_off + idx:insns_off + idx + 2] = bytes.fromhex("1200")
+                        print(f"  [PASS] Patched OplusBatteryServiceFeature.{mname} fallback -1 -> 0 @ 0x{insns_off+idx:x}")
+                        patched += 1
+    if patched:
+        buf[12:32] = hashlib.sha1(buf[32:]).digest()
+        struct.pack_into("<I", buf, 8, zlib.adler32(buf[12:]) & 0xFFFFFFFF)
+    return bytes(buf), patched
+
+total_patched = 0
+with zipfile.ZipFile(jar_path, "r") as zin, zipfile.ZipFile(tmp_jar, "w") as zout:
+    for info in zin.infolist():
+        raw = zin.read(info.filename)
+        if info.filename.endswith(".dex") and b"OplusBatteryServiceFeature" in raw:
+            raw, p = patch_dex(raw)
+            total_patched += p
+        zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+        zi.compress_type = info.compress_type
+        zi.external_attr = info.external_attr
+        zout.writestr(zi, raw)
+
+assert total_patched >= 1, "[FATAL] Failed to patch OplusBatteryServiceFeature.getPsyBatteryNotify!"
+tmp_jar.replace(jar_path)
+jar_path.chmod(0o644)
+PY
+# Remove stale precompiled OAT & fs-verity metadata for patched oplus-services.jar so ART loads patched DEX
+rm -f "$SYS_DIR/framework/oplus-services.jar.fsv_meta" \
+      "$SYS_DIR/framework/oat/arm64/oplus-services."* \
+      "$SYS_DIR/bin/surfaceflinger.fsv_meta" 2>/dev/null || true
+echo "  [PASS] Cleared stale OAT/fsv_meta for patched oplus-services.jar & surfaceflinger"
 
 # 6.5 Deduplicate property_contexts / service_contexts / hwservice_contexts against frozen Android 11 vendor
 echo "=== Deduplicating SELinux property/service/hwservice contexts against frozen PCHM30 vendor ==="
@@ -459,6 +613,7 @@ remove_prefixes = (
     "persist.oplus.software.alertslider.location",
     "persist.oplus.software.audio.right_volume_key",
     "persist.sys.oplus.wlan.atpc.qcom_use_iw",
+    "persist.sys.pkwallet.support",
     "ro.dalvik.vm.enable_uffd_gc",
     "ro.bpf.kver_override",
     "persist.sys.fuse.passthrough.enable",
