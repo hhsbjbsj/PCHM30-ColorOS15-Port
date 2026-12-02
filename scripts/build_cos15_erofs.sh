@@ -118,8 +118,26 @@ done
 mkdir -p "$WORK/merged/vendor" "$WORK/merged/odm" "$WORK/merged/my_preload" "$WORK/merged/my_company"
 
 echo "===== 5. DEBLOATING FOR PCHM30 5.10 GiB SYSTEM PARTITION ====="
-# Remove removable preinstalled third-party bloat (del-app) and auto-installers
-find "$WORK/merged" -maxdepth 4 -type d -name "del-app" -print -exec rm -rf {} + 2>/dev/null || true
+# Preserve essential & useful ColorOS system components in del-app (explicitly drop bloated Music & third-party bloat)
+while IFS= read -r -d '' deldir; do
+  for appdir in "$deldir"/*; do
+    [ -e "$appdir" ] || continue
+    bname="$(basename "$appdir")"
+    case "$bname" in
+      *Music*)
+        echo "  [TRIM del-app Music] $appdir"
+        rm -rf "$appdir"
+        ;;
+      *FileManager*|*MyFiles*|*Clock*|*AlarmClock*|*Calculator*|*SoundRecorder*|*Recorder*|*Note*|*Weather*|*Compass*|*Calendar*|*PhoneManager*|*BackupAndRestore*|*OcrScanner*|*DocumentsReader*|*OplusEmail*|*Shortcuts*|*Tips*|*ThemeSpace*|*ThemeStore*|*OShare*)
+        echo "  [KEEP del-app component] $appdir"
+        ;;
+      *)
+        echo "  [TRIM del-app] $appdir"
+        rm -rf "$appdir"
+        ;;
+    esac
+  done
+done < <(find "$WORK/merged" -maxdepth 4 -type d -name "del-app" -print0 2>/dev/null || true)
 find "$WORK/merged" -maxdepth 4 -type d -name "preload" -print -exec rm -rf {} + 2>/dev/null || true
 rm -rf "$WORK/merged"/product/etc/auto-install* "$WORK/merged"/system/product/etc/auto-install* 2>/dev/null || true
 rm -rf "$WORK/merged"/verity_key "$WORK/merged"/system/verity_key "$WORK/merged"/product/verity_key 2>/dev/null || true
@@ -133,13 +151,13 @@ rm -rf "$WORK/merged"/my_product/etc/fusionlight_profile/*
 # Remove huge offline AI/LLM models (>80MB) & demo media that SD665 cannot run
 find "$WORK/merged" -type f -size +80M \( -name '*.bin' -o -name '*.gguf' -o -name '*.onnx' -o -name '*.mnn' -o -name '*.tflite' -o -name '*.mp4' \) -print -delete 2>/dev/null || true
 
-# Remove heavy optional preinstalled consumer apps & SD7+Gen3/OLED/IR-only modules
-# (keep core ColorOS UI/Settings/SystemUI/Launcher/Browser/InputMethod/Phone/SMS/Gallery/FileManager/Clock/Calculator/Weather/Notes)
-for pat in "*KeKeMarket*" "*HeyTapMarket*" \
+# Remove heavy optional preinstalled consumer apps, Music bloat & SD7+Gen3/OLED/IR-only modules
+# (keep core ColorOS UI/Settings/SystemUI/Launcher/Browser/InputMethod/Phone/SMS/Gallery/FileManager/Clock/Calculator/Weather/Notes/Calendar/Recorder/Compass/PhoneManager/Backup/OcrScanner/DocumentsReader/Email/OShare)
+for pat in "*KeKeMarket*" "*HeyTapMarket*" "*Music*" \
            "*GameCenter*" "*GameSpace*" "*OplusGames*" "*Video*" "*KeKePay*" "*Wallet*" "*FinShell*" \
            "*Breeno*" "*SpeechAssist*" "*GlobalSearch*" "*OplusStore*" "*HeyTapCloud*" \
            "*Taobao*" "*Douyin*" "*Weibo*" "*Meituan*" "*Pinduoduo*" "*Ximalaya*" \
-           "*HeartRateDetect*" "*ChildrenSpace*" "*SmartDrive*" "*CarLink*" "*OShare*" \
+           "*HeartRateDetect*" "*ChildrenSpace*" "*SmartDrive*" "*CarLink*" \
            "AIUnit" "Instant" "Portrait" "LinktoWindows" "AIMemory" "AONService" "Aod" "RemoteControl" "OCar"; do
   find "$WORK/merged"/my_stock/app "$WORK/merged"/my_stock/priv-app \
        "$WORK/merged"/my_heytap/app "$WORK/merged"/my_heytap/priv-app \
@@ -1012,14 +1030,39 @@ cat >> "$FC_MERGED" <<'EOF_FC'
 EOF_FC
 
 SYS_IMG="$OUT_DIR/system-cos15-erofs.img"
-mkfs.erofs \
-  -zlz4hc,9 \
-  -T 1230768000 \
-  --mount-point=/ \
-  --file-contexts="$FC_MERGED" \
-  "$SYS_IMG" "$WORK/merged"
+pack_erofs() {
+  rm -f "$SYS_IMG"
+  mkfs.erofs \
+    -zlz4hc,9 \
+    -T 1230768000 \
+    --mount-point=/ \
+    --file-contexts="$FC_MERGED" \
+    "$SYS_IMG" "$WORK/merged"
+}
+pack_erofs
 
 echo "===== 9. VERIFYING EROFS INTEGRITY & SIZE BUDGET ====="
+IMG_BYTES="$(stat -c%s "$SYS_IMG")"
+IMG_MIB=$((IMG_BYTES / 1024 / 1024))
+echo "system-cos15-erofs.img (pass 1): ${IMG_BYTES} bytes (${IMG_MIB} MiB) | sda7 max: ${MAX_SYSTEM_BYTES} bytes (5220 MiB)"
+
+# Auto-fit guard: if optional extras pushed EROFS past sda7 (5220 MiB), trim lower-priority optional del-apps in order & repack
+if [ "$IMG_BYTES" -gt "$MAX_SYSTEM_BYTES" ]; then
+  echo "[WARN] Exceeded sda7 budget by $(( (IMG_BYTES - MAX_SYSTEM_BYTES) / 1024 / 1024 )) MiB; auto-trimming optional extras..."
+  for trim_pat in "*ThemeSpace*" "*ThemeStore*" "*DocumentsReader*" "*OplusEmail*" "*BackupAndRestore*" "*Tips*" "*Shortcuts*" "*OcrScanner*" "*PhoneManager*" "*Weather*" "*Note*"; do
+    found="$(find "$WORK/merged"/my_*/del-app -maxdepth 2 -type d -iname "$trim_pat" 2>/dev/null || true)"
+    if [ -n "$found" ]; then
+      echo "  [AUTO-TRIM] $found"
+      rm -rf $found
+      pack_erofs
+      IMG_BYTES="$(stat -c%s "$SYS_IMG")"
+      IMG_MIB=$((IMG_BYTES / 1024 / 1024))
+      echo "  -> repacked size: ${IMG_MIB} MiB (max 5220 MiB)"
+      [ "$IMG_BYTES" -le "$MAX_SYSTEM_BYTES" ] && break
+    fi
+  done
+fi
+
 fsck.erofs "$SYS_IMG"
 IMG_BYTES="$(stat -c%s "$SYS_IMG")"
 IMG_MIB=$((IMG_BYTES / 1024 / 1024))
