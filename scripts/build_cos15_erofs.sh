@@ -133,8 +133,8 @@ rm -rf "$WORK/merged"/my_product/etc/fusionlight_profile/*
 # Remove huge offline AI/LLM models (>80MB) & demo media that SD665 cannot run
 find "$WORK/merged" -type f -size +80M \( -name '*.bin' -o -name '*.gguf' -o -name '*.onnx' -o -name '*.mnn' -o -name '*.tflite' -o -name '*.mp4' \) -print -delete 2>/dev/null || true
 
-# Remove heavy optional preinstalled consumer apps (keep core ColorOS UI/Settings/SystemUI/Launcher/Phone/SMS/Gallery/Camera/FileManager/Clock/Calculator/Weather/Notes)
-for pat in "*HeyTapBrowser*" "*OplusBrowser*" "*NearMeBrowser*" "*KeKeMarket*" "*HeyTapMarket*" \
+# Remove heavy optional preinstalled consumer apps (keep core ColorOS UI/Settings/SystemUI/Launcher/Browser/Phone/SMS/Gallery/Camera/FileManager/Clock/Calculator/Weather/Notes)
+for pat in "*KeKeMarket*" "*HeyTapMarket*" \
            "*GameCenter*" "*GameSpace*" "*OplusGames*" "*Video*" "*KeKePay*" "*Wallet*" "*FinShell*" \
            "*Breeno*" "*SpeechAssist*" "*GlobalSearch*" "*OplusStore*" "*HeyTapCloud*" \
            "*Sogou*" "*Baidu*" "*Taobao*" "*Douyin*" "*Weibo*" "*Meituan*" "*Pinduoduo*" "*Ximalaya*" \
@@ -585,6 +585,16 @@ patch_prop_file(
     strip_list=(),
 )
 
+# Derive PCHM30 display version dynamically from donor my_manifest/build.prop (e.g. PJF110_15.0.0.863(CN01) -> PCHM30_15.0.0.863(CN01))
+donor_display_show = "PCHM30_15.0.0(CN01)"
+if my_mani_prop.is_file():
+    for _l in my_mani_prop.read_text(encoding="utf-8", errors="replace").splitlines():
+        if _l.startswith("ro.build.display.id.show="):
+            _v = _l.split("=", 1)[1].strip()
+            donor_display_show = re.sub(r"^[A-Za-z0-9]+_", "PCHM30_", _v) if "_" in _v else f"PCHM30_{_v}"
+            break
+print(f"  [INFO] Derived display version: {donor_display_show}")
+
 # my_manifest identity (keep ColorOS 15 oplusrom/nv_id/my_* metadata, set PCHM30 market name)
 patch_prop_file(
     my_mani_prop,
@@ -593,7 +603,7 @@ patch_prop_file(
         "ro.vendor.oplus.market.name": "OPPO A11x",
         "ro.product.model": "PCHM30",
         "ro.product.device": "PCHM30",
-        "ro.build.display.id.show": "PCHM30_15.0.0.600(CN01)",
+        "ro.build.display.id.show": donor_display_show,
     },
     strip_list=(),
 )
@@ -672,7 +682,7 @@ if prod_prop.exists():
     merged_kv["ro.build.version.oplusrom"] = "V15.0.0"
     merged_kv["ro.build.version.oplusrom.display"] = "15.0"
     merged_kv["ro.build.version.oplusrom.confidential"] = "V15.0.0"
-    merged_kv["ro.build.display.id.show"] = "PCHM30_15.0.0.600(CN01)"
+    merged_kv["ro.build.display.id.show"] = donor_display_show
     merged_kv["ro.oppo.market.name"] = "OPPO A11x"
     merged_kv["ro.vendor.oplus.market.name"] = "OPPO A11x"
     merged_kv["ro.oplus.radio.lte_rsrp_thresholds"] = "-126,-121,-114,-105,-44"
@@ -735,7 +745,7 @@ echo "  [PASS] Linked firmware/tp -> /odm/firmware/tp"
 # Calibrate ColorOS 15 LCD brightness table for PCHM30 panel0-backlight (max_brightness=2047)
 # Verified on hardware: panel0-backlight = round(col2 / 4095 * 2047).
 echo "=== Calibrating ColorOS 15 brightness tables for PCHM30 LCD (max=2047) ==="
-python3 - "$SYSEXT_DIR/etc/display_brightness_config_default.xml" "$WORK/merged/my_product/vendor/etc/display_brightness_config_P_7.xml" <<'PY'
+python3 - "$SYSEXT_DIR/etc/display_brightness_config_default.xml" "$WORK/merged/my_product/vendor/etc" <<'PY'
 import sys, re
 from pathlib import Path
 
@@ -751,11 +761,17 @@ for i in range(2048):
 
 new_table = '    <brightness_table max="2047" min="16">\n' + "\n".join(rows) + "\n    </brightness_table>"
 
-for arg in sys.argv[1:]:
-    p = Path(arg)
+targets = [Path(sys.argv[1])]
+vdir = Path(sys.argv[2])
+if vdir.is_dir():
+    targets.extend(sorted(vdir.glob("display_brightness_config*.xml")))
+
+for p in targets:
     if not p.is_file():
         continue
     s = p.read_text(encoding="utf-8", errors="replace")
+    if "<brightness_table" not in s:
+        continue
     updated, cnt = re.subn(r"\s*<brightness_table\b[^>]*>.*?</brightness_table>", "\n" + new_table, s, flags=re.S)
     assert cnt >= 1, f"Failed to locate <brightness_table> in {p}"
     p.write_text(updated, encoding="utf-8")

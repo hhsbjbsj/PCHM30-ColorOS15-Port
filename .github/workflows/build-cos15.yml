@@ -6,9 +6,10 @@ on:
       donor_preset:
         description: 'Official ColorOS 15 Qualcomm Donor Full OTA'
         required: true
-        default: 'PJF110_15.0.0.600'
+        default: 'PJF110_15.0.0.863'
         type: choice
         options:
+          - 'PJF110_15.0.0.863'
           - 'PJF110_15.0.0.600'
           - 'PHB110_15.0.0.800'
           - 'PHB110_15.0.0.203'
@@ -93,6 +94,9 @@ jobs:
         run: |
           set -Eeuo pipefail
           case "${{ inputs.donor_preset }}" in
+            PJF110_15.0.0.863)
+              DONOR_URL="https://gauss-componentotacostmanual-cn.allawnfs.com/remove-c22a6b9fd2856fe08cb26f86155724b6/component-ota/25/10/31/f069ee51e3ae440ebe306a0f8b268169.zip"
+              ;;
             PJF110_15.0.0.600)
               DONOR_URL="https://gauss-componentotacostmanual-cn.allawnfs.com/remove-29f7364ff6816dac88f26b60c93cb387/component-ota/25/02/19/28bbffab4eb24205baea5cbadf1f1314.zip"
               ;;
