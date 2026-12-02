@@ -133,11 +133,12 @@ rm -rf "$WORK/merged"/my_product/etc/fusionlight_profile/*
 # Remove huge offline AI/LLM models (>80MB) & demo media that SD665 cannot run
 find "$WORK/merged" -type f -size +80M \( -name '*.bin' -o -name '*.gguf' -o -name '*.onnx' -o -name '*.mnn' -o -name '*.tflite' -o -name '*.mp4' \) -print -delete 2>/dev/null || true
 
-# Remove heavy optional preinstalled consumer apps & SD7+Gen3/OLED/IR-only modules (keep core ColorOS UI/Settings/SystemUI/Launcher/Browser/Phone/SMS/Gallery/FileManager/Clock/Calculator/Weather/Notes)
+# Remove heavy optional preinstalled consumer apps & SD7+Gen3/OLED/IR-only modules
+# (keep core ColorOS UI/Settings/SystemUI/Launcher/Browser/InputMethod/Phone/SMS/Gallery/FileManager/Clock/Calculator/Weather/Notes)
 for pat in "*KeKeMarket*" "*HeyTapMarket*" \
            "*GameCenter*" "*GameSpace*" "*OplusGames*" "*Video*" "*KeKePay*" "*Wallet*" "*FinShell*" \
            "*Breeno*" "*SpeechAssist*" "*GlobalSearch*" "*OplusStore*" "*HeyTapCloud*" \
-           "*Sogou*" "*Baidu*" "*Taobao*" "*Douyin*" "*Weibo*" "*Meituan*" "*Pinduoduo*" "*Ximalaya*" \
+           "*Taobao*" "*Douyin*" "*Weibo*" "*Meituan*" "*Pinduoduo*" "*Ximalaya*" \
            "*HeartRateDetect*" "*ChildrenSpace*" "*SmartDrive*" "*CarLink*" "*OShare*" \
            "AIUnit" "Instant" "Portrait" "LinktoWindows" "AIMemory" "AONService" "Aod" "RemoteControl" "OCar"; do
   find "$WORK/merged"/my_stock/app "$WORK/merged"/my_stock/priv-app \
@@ -146,6 +147,12 @@ for pat in "*KeKeMarket*" "*HeyTapMarket*" \
        "$WORK/merged"/my_product/app "$WORK/merged"/my_product/priv-app \
        -maxdepth 2 -type d -iname "$pat" -print -exec rm -rf {} + 2>/dev/null || true
 done
+# Hard gate: ensure preinstalled ColorOS IME keyboard (e.g. BaiduInput_U_Product) was NOT removed!
+if ! find "$WORK/merged"/my_product/app "$WORK/merged"/my_stock/app -maxdepth 2 -type d -iname '*Input*' | grep -q .; then
+  echo "[FATAL] No preinstalled ColorOS input method found after debloat!"
+  exit 1
+fi
+echo "  [PASS] Preserved ColorOS system input method (IME)"
 
 echo "===== 6. INJECTING PCHM30 COMPATIBILITY LAYER (VNDK 30 + SELINUX + VINTF + BRIDGES) ====="
 SYS_DIR="$WORK/merged/system"
