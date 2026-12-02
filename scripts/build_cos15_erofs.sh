@@ -335,6 +335,18 @@ if [ -f "$WORK/merged/my_product/etc/permissions/com.oppo.features_allnet_androi
   echo "  [PASS] Stripped oppo.hardware.fingerprint.optical.support (rear capacitive fingerprint active)"
 fi
 
+# Replace PJF110 OplusCamera (requires PJF110 odm CameraConfigure jar) with verified GrapheneOS Camera2 app
+rm -rf "$WORK/merged/my_product/app/OplusCamera" 2>/dev/null || true
+if [ -f "$ASSETS_DIR/app/GrapheneCamera/GrapheneCamera.apk" ]; then
+  PROD_APP_DIR="$WORK/merged/product/app"
+  [ -L "$WORK/merged/product" ] && PROD_APP_DIR="$WORK/merged/$(readlink "$WORK/merged/product" | sed 's|^/||')/app"
+  mkdir -p "$PROD_APP_DIR/GrapheneCamera"
+  cp -f "$ASSETS_DIR/app/GrapheneCamera/GrapheneCamera.apk" "$PROD_APP_DIR/GrapheneCamera/GrapheneCamera.apk"
+  chmod 0755 "$PROD_APP_DIR/GrapheneCamera"
+  chmod 0644 "$PROD_APP_DIR/GrapheneCamera/GrapheneCamera.apk"
+  echo "  [PASS] Installed GrapheneCamera.apk (replaced crashing PJF110 OplusCamera)"
+fi
+
 # 6.5 Deduplicate property_contexts / service_contexts / hwservice_contexts against frozen Android 11 vendor
 echo "=== Deduplicating SELinux property/service/hwservice contexts against frozen PCHM30 vendor ==="
 python3 - "$WORK/merged" "$ASSETS_DIR/selinux" <<'PY'
@@ -500,6 +512,33 @@ patch_prop_file(
         "ro.dalvik.vm.enable_uffd_gc": "false",
         "persist.sys.fuse.passthrough.enable": "true",
         "ro.sf.lcd_density": "280",
+        "ro.oplus.density.fhd_default": "280",
+        "ro.oplus.density.qhd_default": "280",
+        "ro.density.screenzoom.fdh": "240,280,320",
+        "ro.density.screenzoom.qdh": "240,280,320",
+        "persist.sys.display.density": "280",
+        "persist.sys.display.user_density": "280",
+        "persist.sys.saupwk_test": "1",
+        "persist.sys.saupwk_en": "0",
+        "persist.sys.pkwallet.support": "false",
+        "ro.product.property_source_order": "product,system_ext,system,odm,vendor",
+        "ro.product.brand": "OPPO",
+        "ro.product.brand.sub": "OPPO",
+        "ro.product.manufacturer": "OPPO",
+        "ro.product.model": "PCHM30",
+        "ro.product.device": "OP4A54",
+        "ro.product.name": "PCHM30",
+        "ro.product.system.brand": "OPPO",
+        "ro.product.system.manufacturer": "OPPO",
+        "ro.product.system.model": "PCHM30",
+        "ro.product.system.device": "OP4A54",
+        "ro.product.system.name": "PCHM30",
+        "ro.system.build.fingerprint": "OPPO/PCHM30/OP4A54:15/AP3A.240617.008/1739778346668:user/release-keys",
+        "ro.build.fingerprint": "OPPO/PCHM30/OP4A54:15/AP3A.240617.008/1739778346668:user/release-keys",
+        "ro.build.version.opporom": "V15.0.0",
+        "ro.rom.version": "V15.0.0",
+        "ro.vendor.oplus.regionmark": "CN",
+        "ro.oplus.pipeline.region": "CN",
         "ro.debuggable": "1",
         "ro.secure": "0",
         "ro.adb.secure": "0",
@@ -515,11 +554,32 @@ patch_prop_file(
     strip_list=(),
 )
 
+# Also align system_ext brand/model to OPPO PCHM30 for HeyTap Account Center compatibility
+for se_cand in (root / "system_ext/etc/build.prop", root / "system/system_ext/etc/build.prop"):
+    if se_cand.is_file():
+        patch_prop_file(
+            se_cand,
+            overrides={
+                "ro.product.system_ext.brand": "OPPO",
+                "ro.product.system_ext.manufacturer": "OPPO",
+                "ro.product.system_ext.model": "PCHM30",
+                "ro.product.system_ext.device": "OP4A54",
+                "ro.product.system_ext.name": "PCHM30",
+                "ro.system_ext.build.fingerprint": "OPPO/PCHM30/OP4A54:15/AP3A.240617.008/1739778346668:user/release-keys",
+            },
+            strip_list=(),
+        )
+        break
+
 # my_product PCHM30 display & animation tuning
 patch_prop_file(
     my_prod_prop,
     overrides={
         "ro.sf.lcd_density": "280",
+        "ro.oplus.density.fhd_default": "280",
+        "ro.oplus.density.qhd_default": "280",
+        "ro.density.screenzoom.fdh": "240,280,320",
+        "ro.density.screenzoom.qdh": "240,280,320",
         "persist.sys.oplus.anim_level": "1",
     },
     strip_list=(),
@@ -608,7 +668,7 @@ if prod_prop.exists():
                 continue
             merged_kv[k] = v
 
-    # Ensure critical ColorOS 15 + PCHM30 properties are always present
+    # Ensure critical ColorOS 15 + PCHM30 properties are always present (without touching vendor API level!)
     merged_kv["ro.build.version.oplusrom"] = "V15.0.0"
     merged_kv["ro.build.version.oplusrom.display"] = "15.0"
     merged_kv["ro.build.version.oplusrom.confidential"] = "V15.0.0"
@@ -618,19 +678,44 @@ if prod_prop.exists():
     merged_kv["ro.oplus.radio.lte_rsrp_thresholds"] = "-126,-121,-114,-105,-44"
     merged_kv["ro.display.brightness.brightness.mode"] = "1"
     merged_kv["ro.sf.lcd_density"] = "280"
+    merged_kv["ro.oplus.density.fhd_default"] = "280"
+    merged_kv["ro.oplus.density.qhd_default"] = "280"
+    merged_kv["ro.density.screenzoom.fdh"] = "240,280,320"
+    merged_kv["ro.density.screenzoom.qdh"] = "240,280,320"
+    merged_kv["persist.sys.display.density"] = "280"
+    merged_kv["persist.sys.display.user_density"] = "280"
+    merged_kv["persist.sys.saupwk_test"] = "1"
+    merged_kv["persist.sys.saupwk_en"] = "0"
+    merged_kv["persist.sys.pkwallet.support"] = "false"
+    # OPPO brand/device identity for HeyTap Account Center compatibility (keeps ro.vendor.api_level=28 untouched!)
+    prod_identity = {
+        "ro.product.brand": "OPPO",
+        "ro.product.brand.sub": "OPPO",
+        "ro.product.manufacturer": "OPPO",
+        "ro.product.model": "PCHM30",
+        "ro.product.device": "OP4A54",
+        "ro.product.name": "PCHM30",
+        "ro.product.product.brand": "OPPO",
+        "ro.product.product.manufacturer": "OPPO",
+        "ro.product.product.model": "PCHM30",
+        "ro.product.product.device": "OP4A54",
+        "ro.product.product.name": "PCHM30",
+        "ro.product.build.fingerprint": "OPPO/PCHM30/OP4A54:15/AP3A.240617.008/1739778346668:user/release-keys",
+        "ro.build.fingerprint": "OPPO/PCHM30/OP4A54:15/AP3A.240617.008/1739778346668:user/release-keys",
+        "ro.build.version.opporom": "V15.0.0",
+        "ro.rom.version": "V15.0.0",
+        "ro.vendor.oplus.regionmark": "CN",
+        "ro.oplus.pipeline.region": "CN",
+    }
 
     # Hard safety gate: NEVER allow vendor/first API level overrides into product build.prop
     forbidden = ("ro.vendor.api_level", "ro.product.first_api_level", "ro.vendor.gpu.available_frequencies", "ro.vendor.dynamic.single.sim")
     for fk in forbidden:
-        assert fk not in merged_kv, f"[FATAL] Forbidden donor property leaked into merged_kv: {fk}"
+        assert fk not in merged_kv and fk not in prod_identity, f"[FATAL] Forbidden donor property leaked: {fk}"
 
-    prod_lines.append("")
-    prod_lines.append("# === [PCHM30-COS15] Allowlisted /my_*/build.prop properties ===")
-    for k, v in merged_kv.items():
-        prod_lines.append(f"{k}={v}")
-    prod_prop.write_text("\n".join(prod_lines) + "\n", encoding="utf-8")
+    patch_prop_file(prod_prop, overrides={**prod_identity, **merged_kv}, strip_list=())
     assert len(merged_kv) >= 20, f"[FATAL] Expected >=20 merged /my_* props, got {len(merged_kv)}"
-    print(f"  [PASS] Merged {len(merged_kv)} allowlisted /my_* properties into {prod_prop.relative_to(root)}")
+    print(f"  [PASS] Merged {len(merged_kv)} allowlisted /my_* properties + OPPO PCHM30 identity into {prod_prop.relative_to(root)}")
 
 print("  [PASS] build.prop patching complete")
 PY
