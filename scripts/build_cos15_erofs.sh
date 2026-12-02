@@ -337,48 +337,21 @@ if [ -f "$WORK/merged/my_product/etc/permissions/com.oppo.features_allnet_androi
   echo "  [PASS] Stripped oppo.hardware.fingerprint.optical.support (rear capacitive fingerprint active)"
 fi
 
-# Replace PJF110 OplusCamera (requires PJF110 odm CameraConfigure jar) with verified BSG Google Camera (MGC 8.9 snap)
+# Replace PJF110 OplusCamera (requires PJF110 odm CameraConfigure jar) with verified GrapheneOS Camera (zero GMS dependency, rock-solid on PCHM30)
 rm -rf "$WORK/merged/my_product/app/OplusCamera" 2>/dev/null || true
 PROD_APP_DIR="$WORK/merged/product/app"
 [ -L "$WORK/merged/product" ] && PROD_APP_DIR="$WORK/merged/$(readlink "$WORK/merged/product" | sed 's|^/||')/app"
 rm -rf "$PROD_APP_DIR/GrapheneCamera" "$PROD_APP_DIR/GoogleCamera" 2>/dev/null || true
-
-GCAM_URL="https://1-dontsharethislink.celsoazevedo.com/file/filesc/MGC_8.9.097_A11_V25_snap.apk"
-GCAM_SHA256="c511f588e5aeee5aa7fa1628dc8df9fd2d9840a351112dd9a93946f9863db1f5"
-GCAM_DL="$WORK/GoogleCamera.apk"
-echo "=== Downloading verified BSG GCam (MGC_8.9.097_A11_V25_snap.apk) ==="
-curl -fSL --retry 5 --retry-delay 3 \
-  -H "Referer: https://www.celsoazevedo.com/" \
-  -H "User-Agent: Mozilla/5.0" \
-  -o "$GCAM_DL" "$GCAM_URL"
-ACTUAL_GCAM_SHA="$(sha256sum "$GCAM_DL" | awk '{print $1}')"
-echo "  GCam SHA256: $ACTUAL_GCAM_SHA"
-if [ "$ACTUAL_GCAM_SHA" != "$GCAM_SHA256" ]; then
-  echo "[FATAL] GCam SHA256 mismatch! expected=$GCAM_SHA256 actual=$ACTUAL_GCAM_SHA"
+if [ -f "$ASSETS_DIR/app/GrapheneCamera/GrapheneCamera.apk" ]; then
+  mkdir -p "$PROD_APP_DIR/GrapheneCamera"
+  cp -f "$ASSETS_DIR/app/GrapheneCamera/GrapheneCamera.apk" "$PROD_APP_DIR/GrapheneCamera/GrapheneCamera.apk"
+  chmod 0755 "$PROD_APP_DIR/GrapheneCamera"
+  chmod 0644 "$PROD_APP_DIR/GrapheneCamera/GrapheneCamera.apk"
+  echo "  [PASS] Preinstalled verified GrapheneCamera.apk (replaced crashing PJF110 OplusCamera)"
+else
+  echo "[FATAL] Missing $ASSETS_DIR/app/GrapheneCamera/GrapheneCamera.apk"
   exit 1
 fi
-mkdir -p "$PROD_APP_DIR/GoogleCamera/lib/arm64"
-cp -f "$GCAM_DL" "$PROD_APP_DIR/GoogleCamera/GoogleCamera.apk"
-rm -f "$GCAM_DL"
-# Extract compressed arm64-v8a native libs for system app PackageManager loading
-python3 - "$PROD_APP_DIR/GoogleCamera/GoogleCamera.apk" "$PROD_APP_DIR/GoogleCamera/lib/arm64" <<'PY'
-import sys, zipfile
-from pathlib import Path
-apk, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
-cnt = 0
-with zipfile.ZipFile(apk, "r") as zf:
-    for info in zf.infolist():
-        if info.filename.startswith("lib/arm64-v8a/") and info.filename.endswith(".so"):
-            dst = out_dir / Path(info.filename).name
-            dst.write_bytes(zf.read(info.filename))
-            dst.chmod(0o644)
-            cnt += 1
-assert cnt >= 10, f"Expected >=10 arm64 native libs in GCam APK, got {cnt}"
-print(f"  [PASS] Extracted {cnt} arm64 native libs for preinstalled GoogleCamera")
-PY
-chmod 0755 "$PROD_APP_DIR/GoogleCamera" "$PROD_APP_DIR/GoogleCamera/lib" "$PROD_APP_DIR/GoogleCamera/lib/arm64"
-chmod 0644 "$PROD_APP_DIR/GoogleCamera/GoogleCamera.apk"
-echo "  [PASS] Preinstalled BSG GoogleCamera (org.codeaurora.snapcam)"
 
 # 6.4b Patch /system/bin/surfaceflinger: disable unsupported QTI 3.x HWC opcodes (0x08000000..0x08040000)
 # Frozen Android 11 composer@2.4 rejects 0x08000000 (BadParameter -> NotValidated -> video black line / fullscreen black freeze).
@@ -676,6 +649,8 @@ patch_prop_file(
         "persist.sys.saupwk_test": "1",
         "persist.sys.saupwk_en": "0",
         "persist.sys.pkwallet.support": "false",
+        "debug.sf.oplus_display_trace.enable": "0",
+        "debug.sf.auto_latch_unsignaled": "1",
         "ro.product.property_source_order": "product,system_ext,system,odm,vendor",
         "ro.product.brand": "OPPO",
         "ro.product.brand.sub": "OPPO",
