@@ -852,6 +852,8 @@ if prod_prop.exists():
     merged_kv["persist.sys.saupwk_test"] = "1"
     merged_kv["persist.sys.saupwk_en"] = "0"
     merged_kv["persist.sys.pkwallet.support"] = "false"
+    merged_kv["persist.traced.enable"] = "0"
+    merged_kv["persist.sys.midasd.enable"] = "0"
     # OPPO brand/device identity for HeyTap Account Center compatibility (keeps ro.vendor.api_level=28 untouched!)
     prod_identity = {
         "ro.product.brand": "OPPO",
